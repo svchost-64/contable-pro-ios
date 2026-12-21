@@ -21,6 +21,7 @@ struct WalletAIView: View {
     @State private var messages: [ChatMessage] = []
     @State private var isThinking = false
     @State private var showAISettings = false
+    @State private var receiptClientId: UUID? = nil
 
     private var convertedAmount: Double {
         let raw = Double(convAmountText.replacingOccurrences(of: ",", with: ".")) ?? 0
@@ -56,6 +57,11 @@ struct WalletAIView: View {
             }
             .sheet(isPresented: $showAISettings) {
                 aiSettingsSheet
+            }
+            .sheet(isPresented: Binding(get: { receiptClientId != nil }, set: { if !$0 { receiptClientId = nil } })) {
+                if let cid = receiptClientId {
+                    ClientStatementSheet(clientId: cid)
+                }
             }
         }
     }
@@ -368,6 +374,9 @@ struct WalletAIView: View {
                         text: outcome.replyText,
                         actionsExecuted: outcome.executedSummaries
                     ))
+                    if let cid = outcome.receiptClientId {
+                        receiptClientId = cid
+                    }
                 } catch {
                     let fallback = WalletIntelligenceEngine.answerLocally(question: q, store: store, fx: fx)
                     messages.append(ChatMessage(isUser: false, text: "\(fallback)\n\n(Modo local — detalle API: \(error.localizedDescription))"))

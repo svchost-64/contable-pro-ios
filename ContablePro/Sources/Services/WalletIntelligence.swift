@@ -34,6 +34,7 @@ struct AIChatTurn {
 struct AIActionOutcome {
     let replyText: String
     let executedSummaries: [String]
+    var receiptClientId: UUID? = nil
 }
 
 /// On-device learning engine + Gemini 3.5 Flash Lite agentic wallet assistant.
@@ -328,18 +329,36 @@ enum WalletIntelligenceEngine {
 
     private static func buildWalletSystemPrompt(store: AccountingStore, fx: ExchangeRateService) -> String {
         let target = store.displayCurrency
+        let isoDate: (Date) -> String = { date in
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "es_ES")
+            f.dateFormat = "yyyy-MM-dd (MMM d)"
+            return f.string(from: date)
+        }
+
         let projectsList = store.projects.map { p in
             let owner = store.clientName(for: p.clientId)
-            return "- \(p.title) (cliente: \(owner)): total \(AppFormatters.money(p.totalAmount, currency: p.currency)), pagado \(AppFormatters.money(p.totalPaid, currency: p.currency)), resta \(AppFormatters.money(p.remainingAmount, currency: p.currency))"
+            let paymentsDetail = p.payments.sorted(by: { $0.date < $1.date }).map { pay in
+                "    * \(isoDate(pay.date)): +\(AppFormatters.money(pay.amount, currency: pay.currency)) por \(pay.method.displayName)\(pay.note.isEmpty ? "" : " [\(pay.note)]")"
+            }.joined(separator: "\n")
+            return """
+            - Proyecto "\(p.title)" (cliente: \(owner)): total \(AppFormatters.money(p.totalAmount, currency: p.currency)), pagado \(AppFormatters.money(p.totalPaid, currency: p.currency)), resta \(AppFormatters.money(p.remainingAmount, currency: p.currency))
+            \(paymentsDetail.isEmpty ? "    * Sin abonos aún" : paymentsDetail)
+            """
         }.joined(separator: "\n")
 
-        let commissionsList = store.commissions.map { c in
+        let commissionsList = store.commissions.sorted(by: { $0.date > $1.date }).map { c in
             let owner = store.clientName(for: c.clientId)
-            return "- \(owner): recibido \(AppFormatters.money(c.grossAmount, currency: c.currency)) por \(c.receivedMethod.displayName), \(c.commissionPercent)%, ganancia \(AppFormatters.money(c.commissionFee, currency: c.currency)), a enviar \(AppFormatters.money(c.netToSend, currency: c.currency)), estado: \(c.payoutStatus.label)"
+            return "- \(isoDate(c.date)) | Cliente: \(owner) | Recibido: \(AppFormatters.money(c.grossAmount, currency: c.currency)) por \(c.receivedMethod.displayName) | \(c.commissionPercent)% (ganancia: \(AppFormatters.money(c.commissionFee, currency: c.currency)), a enviar: \(AppFormatters.money(c.netToSend, currency: c.currency))) | Estado: \(c.payoutStatus.label)\(c.note.isEmpty ? "" : " [\(c.note)]")"
+        }.joined(separator: "\n")
+
+        let salesList = store.sales.sorted(by: { $0.date > $1.date }).map { s in
+            let itemsStr = s.items.map { "\($0.quantity)x \($0.productName) @ \(AppFormatters.money($0.unitPrice, currency: s.currency))" }.joined(separator: ", ")
+            return "- \(isoDate(s.date)) | Comprador: \(s.customerName) | Ítems: \(itemsStr) | Total: \(AppFormatters.money(s.total, currency: s.currency)) | Pagado: \(AppFormatters.money(s.amountPaid, currency: s.currency)) | Resta: \(AppFormatters.money(s.remaining, currency: s.currency)) | Ganancia: \(AppFormatters.money(s.profit, currency: s.currency)) | Método: \(s.method.displayName) | Estado: \(s.status.label)\(s.note.isEmpty ? "" : " [\(s.note)]")"
         }.joined(separator: "\n")
 
         let productsList = store.products.map { pr in
-            "- \(pr.name): precio \(AppFormatters.money(pr.price, currency: pr.currency)), costo \(AppFormatters.money(pr.cost, currency: pr.currency))"
+            "- \(pr.name) (\(pr.category)): precio \(AppFormatters.money(pr.price, currency: pr.currency)), costo \(AppFormatters.money(pr.cost, currency: pr.currency)), \(pr.isDigital ? "Digital" : "Stock: \(pr.stock ?? 0)")"
         }.joined(separator: "\n")
 
         let clientsList = store.clients.map { client -> String in
@@ -348,11 +367,11 @@ enum WalletIntelligenceEngine {
         }.joined(separator: "\n")
 
         return """
-        Eres el agente financiero IA integrado dentro de la app iOS ContablePro. Responde en español, directo, útil y conciso.
-        Puedes CONSULTAR, RESUMIR, CONVERTIR MONEDAS y también EJECUTAR ACCIONES REALES en la wallet del usuario.
+        Eres el agente financiero IA completo de SvServices (dueño: SvChost64) dentro de la app iOS ContablePro.
+        TIENES ACCESO TOTAL al historial completo con fechas de clientes, proyectos, abonos, comisiones %, productos y ventas. Nunca digas que no puedes leer el historial: TODO está abajo.
+        Responde en español, directo, preciso y útil.
 
-        ESTADO ACTUAL DE LA WALLET:
-        - Moneda principal: \(target)
+        RESUMEN GLOBAL (\(target)):
         - Tasa Binance/FX: 1 USDT = \(fx.effectiveUsdtToCop) COP | 1 USD = \(fx.effectiveUsdToCop) COP (\(fx.sourceName))
         - Ingresos propios: \(AppFormatters.money(store.totalOwnInflow(in: target, fx: fx), currency: target))
         - Efectivo en cuentas: \(AppFormatters.money(store.totalNetCashInAccounts(in: target, fx: fx), currency: target))
@@ -364,30 +383,37 @@ enum WalletIntelligenceEngine {
         CLIENTES:
         \(clientsList.isEmpty ? "Ninguno" : clientsList)
 
-        PROYECTOS:
+        PROYECTOS Y ABONOS (CON FECHAS):
         \(projectsList.isEmpty ? "Ninguno" : projectsList)
 
-        COMISIONES %:
+        HISTORIAL DE COMISIONES % (CON FECHAS):
         \(commissionsList.isEmpty ? "Ninguna" : commissionsList)
 
-        PRODUCTOS:
+        HISTORIAL DE VENTAS (CON FECHAS):
+        \(salesList.isEmpty ? "Ninguna" : salesList)
+
+        CATÁLOGO DE PRODUCTOS:
         \(productsList.isEmpty ? "Ninguno" : productsList)
 
-        CÓMO EJECUTAR ACCIONES REALES:
-        Si el usuario te pide registrar un pago/abono, comisión, venta, proyecto, producto, cliente, marcar un envío o cambiar la moneda, incluye UNO O MÁS bloques exactamente con este formato XML + JSON válido al final de tu respuesta:
-        <ACTION>{"type":"add_project_payment","project":"Brawl Stars","amount":25,"currency":"USDT","method":"binance","note":""}</ACTION>
+        ACCIONES REALES QUE PUEDES EJECUTAR:
+        Si el usuario te pide registrar, editar, abonar, marcar enviado, eliminar, cambiar moneda o generar un resumen en imagen para un cliente, incluye UNO O MÁS bloques exactamente así al final de tu respuesta:
+        <ACTION>{"type":"..."}</ACTION>
 
-        Tipos de acción permitidos (usa method en minúsculas: binance, nequi, usdt, paypal, bancolombia, daviplata, zelle, efectivo, transferencia; currency: COP, USDT o USD):
+        Tipos permitidos (method: binance, nequi, usdt, paypal, bancolombia, daviplata, zelle, efectivo, transferencia; currency: COP, USDT o USD):
         1. {"type":"add_project_payment","project":"nombre proyecto","amount":50,"currency":"USDT","method":"nequi","note":""}
         2. {"type":"add_project","client":"nombre cliente","title":"nombre proyecto","totalAmount":300,"currency":"USDT","note":""}
-        3. {"type":"add_commission","client":"nombre cliente","grossAmount":200000,"percent":10,"currency":"COP","method":"nequi","note":""}
-        4. {"type":"mark_commission_sent","client":"nombre cliente","payoutMethod":"nequi"}
-        5. {"type":"add_sale","customer":"nombre comprador","productName":"nombre producto","quantity":1,"unitPrice":50000,"unitCost":20000,"currency":"COP","method":"nequi","amountPaid":50000,"note":""}
-        6. {"type":"add_product","name":"nombre producto","category":"Digital","price":50000,"cost":20000,"currency":"COP"}
-        7. {"type":"add_client","name":"nombre cliente","clientType":"debtProject|commissionPassThrough|salesCustomer|mixed","defaultCommissionPercent":10}
-        8. {"type":"change_display_currency","currency":"COP"}
+        3. {"type":"delete_project","project":"nombre proyecto"}
+        4. {"type":"add_commission","client":"nombre cliente","grossAmount":200000,"percent":10,"currency":"COP","method":"nequi","note":""}
+        5. {"type":"mark_commission_sent","client":"nombre cliente","payoutMethod":"nequi"}
+        6. {"type":"add_sale","customer":"nombre comprador","productName":"nombre producto","quantity":1,"unitPrice":40,"unitCost":10,"currency":"USDT","method":"nequi","amountPaid":40,"note":""}
+        7. {"type":"add_sale_abono","customer":"nombre comprador","amount":20}
+        8. {"type":"add_product","name":"nombre producto","category":"Digital","price":40,"cost":10,"currency":"USDT"}
+        9. {"type":"delete_product","name":"nombre producto"}
+        10. {"type":"add_client","name":"nombre cliente","clientType":"debtProject|commissionPassThrough|salesCustomer|mixed","defaultCommissionPercent":10}
+        11. {"type":"change_display_currency","currency":"COP"}
+        12. {"type":"generate_client_receipt","client":"nombre cliente"}
 
-        Si solo te piden un resumen o cálculo, NO incluyas <ACTION>.
+        Si solo preguntan o piden texto/resumen/historial, NO incluyas <ACTION> (salvo si piden imagen/comprobante -> usa generate_client_receipt).
         """
     }
 
@@ -401,13 +427,17 @@ enum WalletIntelligenceEngine {
         let nsRange = NSRange(rawText.startIndex..., in: rawText)
         let matches = regex.matches(in: rawText, range: nsRange)
         var summaries: [String] = []
+        var receiptClientId: UUID? = nil
 
         for match in matches {
             guard match.numberOfRanges >= 2,
                   let jsonRange = Range(match.range(at: 1), in: rawText) else { continue }
             let jsonString = String(rawText[jsonRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if let summary = executeSingleAction(jsonString: jsonString, store: store) {
-                summaries.append(summary)
+            if let result = executeSingleAction(jsonString: jsonString, store: store) {
+                summaries.append(result.summary)
+                if let rid = result.receiptClientId {
+                    receiptClientId = rid
+                }
             }
         }
 
@@ -416,12 +446,13 @@ enum WalletIntelligenceEngine {
 
         return AIActionOutcome(
             replyText: cleaned.isEmpty ? "Listo, ejecuté la acción en tu wallet." : cleaned,
-            executedSummaries: summaries
+            executedSummaries: summaries,
+            receiptClientId: receiptClientId
         )
     }
 
     @MainActor
-    private static func executeSingleAction(jsonString: String, store: AccountingStore) -> String? {
+    private static func executeSingleAction(jsonString: String, store: AccountingStore) -> (summary: String, receiptClientId: UUID?)? {
         guard let data = jsonString.data(using: .utf8),
               let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let type = dict["type"] as? String else { return nil }
@@ -465,7 +496,7 @@ enum WalletIntelligenceEngine {
             let note = dict["note"] as? String ?? ""
             let payment = ProjectPayment(date: Date(), amount: amount, currency: cur, method: method, note: note)
             store.addPayment(payment, toProject: project.id)
-            return "Abono registrado: \(AppFormatters.money(amount, currency: cur)) (\(method.displayName)) en \(project.title)"
+            return ("Abono registrado: \(AppFormatters.money(amount, currency: cur)) (\(method.displayName)) en \(project.title)", nil)
 
         case "add_project":
             let clientName = (dict["client"] as? String ?? "Cliente Principal").trimmingCharacters(in: .whitespaces)
@@ -476,7 +507,13 @@ enum WalletIntelligenceEngine {
             let client = findOrCreateClient(name: clientName, defaultType: .debtProject)
             let project = DebtProject(clientId: client.id, title: title, totalAmount: total, currency: cur, notes: dict["note"] as? String ?? "")
             store.addProject(project)
-            return "Proyecto creado: \(title) por \(AppFormatters.money(total, currency: cur)) (\(client.name))"
+            return ("Proyecto creado: \(title) por \(AppFormatters.money(total, currency: cur)) (\(client.name))", nil)
+
+        case "delete_project":
+            let projectName = (dict["project"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            guard let project = store.projects.first(where: { $0.title.localizedCaseInsensitiveContains(projectName) }) else { return nil }
+            store.deleteProject(id: project.id)
+            return ("Proyecto eliminado: \(project.title)", nil)
 
         case "add_commission":
             let clientName = (dict["client"] as? String ?? "Cliente %").trimmingCharacters(in: .whitespaces)
@@ -498,7 +535,7 @@ enum WalletIntelligenceEngine {
                 note: dict["note"] as? String ?? ""
             )
             store.addCommission(entry)
-            return "Comisión registrada: \(AppFormatters.money(gross, currency: cur)) de \(client.name) (\(AppFormatters.percent(finalPct)) -> ganas \(AppFormatters.money(entry.commissionFee, currency: cur)))"
+            return ("Comisión registrada: \(AppFormatters.money(gross, currency: cur)) de \(client.name) (\(AppFormatters.percent(finalPct)) -> ganas \(AppFormatters.money(entry.commissionFee, currency: cur)))", nil)
 
         case "mark_commission_sent":
             let clientName = (dict["client"] as? String ?? "").trimmingCharacters(in: .whitespaces)
@@ -512,7 +549,7 @@ enum WalletIntelligenceEngine {
             for entry in pending {
                 store.markCommissionSent(id: entry.id, payoutMethod: payoutMethod)
             }
-            return "\(pending.count) envío(s) de \(client.name) marcados como Enviados por \(payoutMethod.displayName)"
+            return ("\(pending.count) envío(s) de \(client.name) marcados como Enviados por \(payoutMethod.displayName)", nil)
 
         case "add_sale":
             let customer = (dict["customer"] as? String ?? "Cliente General").trimmingCharacters(in: .whitespaces)
@@ -523,10 +560,12 @@ enum WalletIntelligenceEngine {
             guard price > 0 else { return nil }
             let cur = (dict["currency"] as? String)?.uppercased() ?? store.displayCurrency
             let method = parseMethod(dict["method"])
+            let matchedClient = store.clients.first { $0.name.localizedCaseInsensitiveContains(customer) }
             let item = SaleItem(productName: productName, quantity: qty, unitPrice: price, unitCost: cost)
             let paidRaw = dict["amountPaid"] != nil ? parseDouble(dict["amountPaid"]) : item.lineTotal
             let sale = Sale(
-                customerName: customer,
+                clientId: matchedClient?.id,
+                customerName: matchedClient?.name ?? customer,
                 date: Date(),
                 items: [item],
                 amountPaid: paidRaw,
@@ -535,7 +574,15 @@ enum WalletIntelligenceEngine {
                 note: dict["note"] as? String ?? ""
             )
             store.addSale(sale)
-            return "Venta registrada: \(qty)x \(productName) por \(AppFormatters.money(sale.total, currency: cur)) a \(customer)"
+            return ("Venta registrada: \(qty)x \(productName) por \(AppFormatters.money(sale.total, currency: cur)) a \(sale.customerName)", nil)
+
+        case "add_sale_abono":
+            let customer = (dict["customer"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            let amount = parseDouble(dict["amount"])
+            guard amount > 0,
+                  let sale = store.sales.first(where: { $0.customerName.localizedCaseInsensitiveContains(customer) && $0.remaining > 0.005 }) else { return nil }
+            store.addSaleAbono(saleId: sale.id, amount: amount)
+            return ("Abono de \(AppFormatters.money(amount, currency: sale.currency)) aplicado a venta de \(sale.customerName)", nil)
 
         case "add_product":
             let name = (dict["name"] as? String ?? "").trimmingCharacters(in: .whitespaces)
@@ -546,7 +593,13 @@ enum WalletIntelligenceEngine {
             let category = dict["category"] as? String ?? "Digital"
             let product = Product(name: name, category: category, price: price, cost: cost, currency: cur)
             store.addProduct(product)
-            return "Producto agregado: \(name) (\(AppFormatters.money(price, currency: cur)))"
+            return ("Producto agregado: \(name) (\(AppFormatters.money(price, currency: cur)))", nil)
+
+        case "delete_product":
+            let name = (dict["name"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            guard let product = store.products.first(where: { $0.name.localizedCaseInsensitiveContains(name) }) else { return nil }
+            store.deleteProduct(id: product.id)
+            return ("Producto eliminado: \(product.name)", nil)
 
         case "add_client":
             let name = (dict["name"] as? String ?? "").trimmingCharacters(in: .whitespaces)
@@ -556,13 +609,21 @@ enum WalletIntelligenceEngine {
             let pct = parseDouble(dict["defaultCommissionPercent"])
             let client = Client(name: name, type: cType, defaultCommissionPercent: pct)
             store.addClient(client)
-            return "Cliente creado: \(name)"
+            return ("Cliente creado: \(name)", nil)
 
         case "change_display_currency":
             let cur = (dict["currency"] as? String ?? "USDT").uppercased()
             let valid = CurrencyCode.from(cur).rawValue
             store.displayCurrency = valid
-            return "Moneda principal cambiada a \(valid)"
+            return ("Moneda principal cambiada a \(valid)", nil)
+
+        case "generate_client_receipt":
+            let clientName = (dict["client"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            guard let client = store.clients.first(where: {
+                $0.name.localizedCaseInsensitiveCompare(clientName) == .orderedSame
+                || $0.name.localizedCaseInsensitiveContains(clientName)
+            }) ?? store.clients.first else { return nil }
+            return ("Resumen en imagen SvServices generado para \(client.name)", client.id)
 
         default:
             return nil

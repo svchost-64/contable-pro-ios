@@ -9,6 +9,7 @@ struct DashboardView: View {
     @State private var showQuickCommissionSheet = false
     @State private var showQuickSaleSheet = false
     @State private var showAISheet = false
+    @State private var showStatsSheet = false
 
     private var cur: String { store.displayCurrency }
 
@@ -48,17 +49,29 @@ struct DashboardView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        selectedTab = .accounts
-                    } label: {
-                        Image(systemName: "person.2.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(AppTheme.accent)
+                    HStack(spacing: 12) {
+                        Button {
+                            showStatsSheet = true
+                        } label: {
+                            Image(systemName: "chart.bar.xaxis")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(AppTheme.success)
+                        }
+                        Button {
+                            selectedTab = .accounts
+                        } label: {
+                            Image(systemName: "person.2.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(AppTheme.accent)
+                        }
                     }
                 }
             }
             .sheet(isPresented: $showAISheet) {
                 WalletAIView()
+            }
+            .sheet(isPresented: $showStatsSheet) {
+                StatisticsView()
             }
             .sheet(isPresented: $showQuickPaymentSheet) {
                 if let firstProject = store.projects.first {

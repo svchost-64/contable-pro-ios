@@ -8,6 +8,7 @@ struct AccountsAndClientsView: View {
 
     @State private var showAddClient = false
     @State private var editingClient: Client? = nil
+    @State private var statementClientId: UUID? = nil
     @State private var showImporter = false
     @State private var showPasteImport = false
     @State private var pastedJSONText = ""
@@ -42,6 +43,11 @@ struct AccountsAndClientsView: View {
             }
             .sheet(item: $editingClient) { client in
                 ClientEditorSheet(existing: client)
+            }
+            .sheet(isPresented: Binding(get: { statementClientId != nil }, set: { if !$0 { statementClientId = nil } })) {
+                if let cid = statementClientId {
+                    ClientStatementSheet(clientId: cid)
+                }
             }
             .fileImporter(
                 isPresented: $showImporter,
@@ -172,32 +178,42 @@ struct AccountsAndClientsView: View {
                 }
             } else {
                 ForEach(store.clients) { client in
-                    Button {
-                        editingClient = client
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: client.type.systemImage)
-                                .font(.title3)
-                                .foregroundStyle(AppTheme.accent)
-                                .frame(width: 40, height: 40)
-                                .background(AppTheme.accent.opacity(0.16), in: Circle())
+                    HStack(spacing: 12) {
+                        Button {
+                            editingClient = client
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: client.type.systemImage)
+                                    .font(.title3)
+                                    .foregroundStyle(AppTheme.accent)
+                                    .frame(width: 40, height: 40)
+                                    .background(AppTheme.accent.opacity(0.16), in: Circle())
 
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(client.name)
-                                    .font(.subheadline.weight(.bold))
-                                    .foregroundStyle(.white)
-                                Text(client.type.label + (client.defaultCommissionPercent > 0 ? " • \(AppFormatters.percent(client.defaultCommissionPercent))" : ""))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(client.name)
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundStyle(.white)
+                                    Text(client.type.label + (client.defaultCommissionPercent > 0 ? " • \(AppFormatters.percent(client.defaultCommissionPercent))" : ""))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
                             }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
                         }
-                        .glassCard(padding: 14)
+                        .buttonStyle(.plain)
+
+                        Button {
+                            statementClientId = client.id
+                        } label: {
+                            Image(systemName: "photo.badge.arrow.down")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.accentPurple)
+                                .padding(8)
+                                .background(AppTheme.accentPurple.opacity(0.16), in: Circle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                    .glassCard(padding: 14)
                 }
             }
         }

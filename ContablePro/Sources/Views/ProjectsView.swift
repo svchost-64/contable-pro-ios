@@ -7,7 +7,7 @@ struct ProjectsView: View {
 
     @State private var selectedClientId: UUID? = nil
     @State private var showAddProject = false
-    @State private var copiedBanner = false
+    @State private var statementClientId: UUID? = nil
 
     private var cur: String { store.displayCurrency }
 
@@ -71,14 +71,9 @@ struct ProjectsView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     if let targetClientId = selectedClientId ?? store.clients.first?.id {
                         Button {
-                            let text = store.formattedStatement(forClient: targetClientId)
-                            UIPasteboard.general.string = text
-                            withAnimation { copiedBanner = true }
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                                withAnimation { copiedBanner = false }
-                            }
+                            statementClientId = targetClientId
                         } label: {
-                            Label("Copiar Resumen", systemImage: "doc.on.doc")
+                            Label("Resumen Imagen", systemImage: "photo.badge.arrow.down")
                                 .font(.caption.weight(.semibold))
                         }
                     }
@@ -92,20 +87,13 @@ struct ProjectsView: View {
                     }
                 }
             }
-            .overlay(alignment: .top) {
-                if copiedBanner {
-                    Text("Resumen copiado al portapapeles")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(AppTheme.success, in: Capsule())
-                        .padding(.top, 8)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-            }
             .sheet(isPresented: $showAddProject) {
                 AddProjectSheet(preselectedClientId: selectedClientId)
+            }
+            .sheet(isPresented: Binding(get: { statementClientId != nil }, set: { if !$0 { statementClientId = nil } })) {
+                if let cid = statementClientId {
+                    ClientStatementSheet(clientId: cid)
+                }
             }
         }
     }

@@ -440,6 +440,7 @@ struct ProductEditorSheet: View {
 
 struct AddSaleSheet: View {
     @Environment(AccountingStore.self) private var store
+    @Environment(ExchangeRateService.self) private var fx
     @Environment(\.dismiss) private var dismiss
 
     var editingSale: Sale? = nil
@@ -634,6 +635,17 @@ struct AddSaleSheet: View {
     }
 
     private func addProductToCart(_ product: Product) {
+        // If this is the first item in the cart, adopt the product's own currency so 40 USDT stays 40 USDT!
+        if items.isEmpty {
+            currency = product.currency
+        }
+        let convertedPrice = product.currency == currency
+            ? product.price
+            : fx.convert(product.price, from: product.currency, to: currency)
+        let convertedCost = product.currency == currency
+            ? product.cost
+            : fx.convert(product.cost, from: product.currency, to: currency)
+
         if let idx = items.firstIndex(where: { $0.productId == product.id }) {
             items[idx].quantity += 1
         } else {
@@ -641,8 +653,8 @@ struct AddSaleSheet: View {
                 productId: product.id,
                 productName: product.name,
                 quantity: 1,
-                unitPrice: product.price,
-                unitCost: product.cost
+                unitPrice: convertedPrice,
+                unitCost: convertedCost
             ))
         }
     }
