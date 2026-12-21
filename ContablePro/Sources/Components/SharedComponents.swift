@@ -149,7 +149,7 @@ struct ActivityRowView: View {
             Spacer(minLength: 8)
 
             VStack(alignment: .trailing, spacing: 3) {
-                Text("\(item.isOutflow ? "-" : "+")\(AppFormatters.compactAmount(item.amount)) \(item.currency)")
+                Text("\(item.isOutflow ? "-" : "+")\(AppFormatters.money(item.amount, currency: item.currency))")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(item.isOutflow ? AppTheme.danger : AppTheme.success)
                 Text(AppFormatters.shortMonthDay(item.date))

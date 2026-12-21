@@ -9,19 +9,51 @@ final class AccountingStore {
     var products: [Product] = []
     var sales: [Sale] = []
     var lastError: String?
+    var recoveredFromKeychain: Bool = false
+
+    var displayCurrency: String {
+        didSet {
+            UserDefaults.standard.set(displayCurrency, forKey: "contablepro_display_currency")
+        }
+    }
+
+    var geminiApiKey: String {
+        didSet {
+            UserDefaults.standard.set(geminiApiKey, forKey: "contablepro_gemini_api_key")
+        }
+    }
 
     private let storageURL: URL
+    private let autoBackupURL: URL
+    private let useKeychainMirror: Bool
 
-    init(storageURL: URL? = nil, seedIfEmpty: Bool = true) {
+    init(storageURL: URL? = nil, seedIfEmpty: Bool = true, useKeychainMirror: Bool = true) {
+        self.displayCurrency = UserDefaults.standard.string(forKey: "contablepro_display_currency") ?? "USDT"
+        self.geminiApiKey = UserDefaults.standard.string(forKey: "contablepro_gemini_api_key") ?? ""
+        self.useKeychainMirror = useKeychainMirror
+
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+
         if let storageURL {
             self.storageURL = storageURL
+            self.autoBackupURL = storageURL.deletingLastPathComponent().appendingPathComponent("ContablePro_AutoBackup.json")
         } else {
-            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-                ?? URL(fileURLWithPath: NSTemporaryDirectory())
             self.storageURL = docs.appendingPathComponent("contable_pro_data_v1.json")
+            self.autoBackupURL = docs.appendingPathComponent("ContablePro_AutoBackup.json")
         }
 
-        if !loadFromDisk() && seedIfEmpty {
+        if loadFromDisk() {
+            return
+        }
+
+        // Recover automatically from Keychain if IPA was reinstalled over the same signing team
+        if useKeychainMirror, let keychainData = KeychainBackup.load(), (try? importJSONData(keychainData)) != nil {
+            self.recoveredFromKeychain = true
+            return
+        }
+
+        if seedIfEmpty {
             seedInitialUserLedger()
             saveToDisk()
         }
@@ -31,9 +63,10 @@ final class AccountingStore {
 
     @discardableResult
     func loadFromDisk() -> Bool {
-        guard FileManager.default.fileExists(atPath: storageURL.path) else { return false }
+        let candidateURL = FileManager.default.fileExists(atPath: storageURL.path) ? storageURL : autoBackupURL
+        guard FileManager.default.fileExists(atPath: candidateURL.path) else { return false }
         do {
-            let data = try Data(contentsOf: storageURL)
+            let data = try Data(contentsOf: candidateURL)
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             let snapshot = try decoder.decode(BackupSnapshot.self, from: data)
@@ -53,7 +86,12 @@ final class AccountingStore {
     func saveToDisk() {
         do {
             let data = try exportJSONData()
-            try data.write(to: storageURL, options: [.atomic, .completeFileProtection])
+            try data.write(to: storageURL, options: [.atomic])
+            // Also write a human-visible backup in Documents (accessible in iOS Files app -> En mi iPhone -> ContablePro)
+            try? data.write(to: autoBackupURL, options: [.atomic])
+            if useKeychainMirror {
+                KeychainBackup.save(data)
+            }
             self.lastError = nil
         } catch {
             self.lastError = "No se pudo guardar localmente: \(error.localizedDescription)"
@@ -213,6 +251,14 @@ final class AccountingStore {
         saveToDisk()
     }
 
+    func updatePayment(_ payment: ProjectPayment, inProject projectId: UUID) {
+        guard let pIdx = projects.firstIndex(where: { $0.id == projectId }),
+              let payIdx = projects[pIdx].payments.firstIndex(where: { $0.id == payment.id }) else { return }
+        projects[pIdx].payments[payIdx] = payment
+        projects[pIdx].payments.sort { $0.date < $1.date }
+        saveToDisk()
+    }
+
     func deletePayment(paymentId: UUID, fromProject projectId: UUID) {
         guard let idx = projects.firstIndex(where: { $0.id == projectId }) else { return }
         projects[idx].payments.removeAll { $0.id == paymentId }
@@ -224,6 +270,13 @@ final class AccountingStore {
     func addCommission(_ entry: CommissionEntry) {
         commissions.insert(entry, at: 0)
         saveToDisk()
+    }
+
+    func updateCommission(_ entry: CommissionEntry) {
+        if let idx = commissions.firstIndex(where: { $0.id == entry.id }) {
+            commissions[idx] = entry
+            saveToDisk()
+        }
     }
 
     func markCommissionSent(id: UUID, payoutMethod: PaymentMethod, payoutDate: Date = Date()) {
@@ -278,6 +331,13 @@ final class AccountingStore {
         saveToDisk()
     }
 
+    func updateSale(_ sale: Sale) {
+        if let idx = sales.firstIndex(where: { $0.id == sale.id }) {
+            sales[idx] = sale
+            saveToDisk()
+        }
+    }
+
     func addSaleAbono(saleId: UUID, amount: Double) {
         guard let idx = sales.firstIndex(where: { $0.id == saleId }), amount > 0 else { return }
         let updated = min(sales[idx].total, AccountingMath.roundCents(sales[idx].amountPaid + amount))
@@ -290,110 +350,160 @@ final class AccountingStore {
         saveToDisk()
     }
 
-    // MARK: - Aggregated Financial Metrics
+    // MARK: - FX-Aware Multi-Currency Metrics
 
-    var totalProjectsValue: Double {
-        AccountingMath.sum(projects.map(\.totalAmount))
+    func totalProjectsValue(in target: String, fx: ExchangeRateService) -> Double {
+        let code = CurrencyCode.from(target)
+        let sum = projects.reduce(0.0) { $0 + fx.convert($1.totalAmount, from: $1.currency, to: target) }
+        return AccountingMath.roundCurrency(sum, currency: code)
     }
 
-    var totalProjectsPaid: Double {
-        AccountingMath.sum(projects.map(\.totalPaid))
+    func totalProjectsPaid(in target: String, fx: ExchangeRateService) -> Double {
+        let code = CurrencyCode.from(target)
+        let sum = projects.reduce(0.0) { acc, project in
+            acc + project.payments.reduce(0.0) { $0 + fx.convert($1.amount, from: $1.currency, to: target) }
+        }
+        return AccountingMath.roundCurrency(sum, currency: code)
     }
 
-    var totalProjectsRemaining: Double {
-        AccountingMath.sum(projects.map(\.remainingAmount))
+    func totalProjectsRemaining(in target: String, fx: ExchangeRateService) -> Double {
+        let code = CurrencyCode.from(target)
+        let sum = projects.reduce(0.0) { acc, project in
+            let total = fx.convert(project.totalAmount, from: project.currency, to: target)
+            let paid = project.payments.reduce(0.0) { $0 + fx.convert($1.amount, from: $1.currency, to: target) }
+            return acc + max(0, total - paid)
+        }
+        return AccountingMath.roundCurrency(sum, currency: code)
     }
 
-    var totalCommissionGross: Double {
-        AccountingMath.sum(commissions.map(\.grossAmount))
+    func totalCommissionGross(in target: String, fx: ExchangeRateService) -> Double {
+        let code = CurrencyCode.from(target)
+        let sum = commissions.reduce(0.0) { $0 + fx.convert($1.grossAmount, from: $1.currency, to: target) }
+        return AccountingMath.roundCurrency(sum, currency: code)
     }
 
-    var totalCommissionEarned: Double {
-        AccountingMath.sum(commissions.map(\.commissionFee))
+    func totalCommissionEarned(in target: String, fx: ExchangeRateService) -> Double {
+        let code = CurrencyCode.from(target)
+        let sum = commissions.reduce(0.0) { $0 + fx.convert($1.commissionFee, from: $1.currency, to: target) }
+        return AccountingMath.roundCurrency(sum, currency: code)
     }
 
-    var totalCommissionPendingToSend: Double {
-        AccountingMath.sum(commissions.filter { $0.payoutStatus == .pending }.map(\.netToSend))
+    func totalCommissionPendingToSend(in target: String, fx: ExchangeRateService) -> Double {
+        let code = CurrencyCode.from(target)
+        let sum = commissions
+            .filter { $0.payoutStatus == .pending }
+            .reduce(0.0) { $0 + fx.convert($1.netToSend, from: $1.currency, to: target) }
+        return AccountingMath.roundCurrency(sum, currency: code)
     }
 
-    var totalCommissionSent: Double {
-        AccountingMath.sum(commissions.filter { $0.payoutStatus == .sent }.map(\.netToSend))
+    func totalCommissionSent(in target: String, fx: ExchangeRateService) -> Double {
+        let code = CurrencyCode.from(target)
+        let sum = commissions
+            .filter { $0.payoutStatus == .sent }
+            .reduce(0.0) { $0 + fx.convert($1.netToSend, from: $1.currency, to: target) }
+        return AccountingMath.roundCurrency(sum, currency: code)
     }
 
-    var totalSalesRevenue: Double {
-        AccountingMath.sum(sales.map(\.total))
+    func totalSalesRevenue(in target: String, fx: ExchangeRateService) -> Double {
+        let code = CurrencyCode.from(target)
+        let sum = sales.reduce(0.0) { $0 + fx.convert($1.total, from: $1.currency, to: target) }
+        return AccountingMath.roundCurrency(sum, currency: code)
     }
 
-    var totalSalesCollected: Double {
-        AccountingMath.sum(sales.map(\.amountPaid))
+    func totalSalesCollected(in target: String, fx: ExchangeRateService) -> Double {
+        let code = CurrencyCode.from(target)
+        let sum = sales.reduce(0.0) { $0 + fx.convert($1.amountPaid, from: $1.currency, to: target) }
+        return AccountingMath.roundCurrency(sum, currency: code)
     }
 
-    var totalSalesPending: Double {
-        AccountingMath.sum(sales.map(\.remaining))
+    func totalSalesPending(in target: String, fx: ExchangeRateService) -> Double {
+        let code = CurrencyCode.from(target)
+        let sum = sales.reduce(0.0) { $0 + fx.convert($1.remaining, from: $1.currency, to: target) }
+        return AccountingMath.roundCurrency(sum, currency: code)
     }
 
-    var totalSalesProfit: Double {
-        AccountingMath.sum(sales.map(\.profit))
+    func totalSalesProfit(in target: String, fx: ExchangeRateService) -> Double {
+        let code = CurrencyCode.from(target)
+        let sum = sales.reduce(0.0) { $0 + fx.convert($1.profit, from: $1.currency, to: target) }
+        return AccountingMath.roundCurrency(sum, currency: code)
     }
 
-    /// Net own earnings across project payments, commission cuts, and collected sales.
-    var totalOwnInflow: Double {
-        AccountingMath.roundCents(totalProjectsPaid + totalCommissionEarned + totalSalesCollected)
+    func totalOwnInflow(in target: String, fx: ExchangeRateService) -> Double {
+        let code = CurrencyCode.from(target)
+        let sum = totalProjectsPaid(in: target, fx: fx)
+            + totalCommissionEarned(in: target, fx: fx)
+            + totalSalesCollected(in: target, fx: fx)
+        return AccountingMath.roundCurrency(sum, currency: code)
     }
 
-    /// Total cash currently held in accounts (includes commission funds not yet forwarded).
-    var totalNetCashInAccounts: Double {
-        AccountingMath.roundCents(
-            totalProjectsPaid
-            + totalSalesCollected
-            + totalCommissionGross
-            - totalCommissionSent
-        )
+    func totalNetCashInAccounts(in target: String, fx: ExchangeRateService) -> Double {
+        let code = CurrencyCode.from(target)
+        let sum = totalProjectsPaid(in: target, fx: fx)
+            + totalSalesCollected(in: target, fx: fx)
+            + totalCommissionGross(in: target, fx: fx)
+            - totalCommissionSent(in: target, fx: fx)
+        return AccountingMath.roundCurrency(sum, currency: code)
     }
+
+    // Legacy raw sums (for single-currency unit tests)
+    var totalProjectsValue: Double { AccountingMath.sum(projects.map(\.totalAmount)) }
+    var totalProjectsPaid: Double { AccountingMath.sum(projects.map(\.totalPaid)) }
+    var totalProjectsRemaining: Double { AccountingMath.sum(projects.map(\.remainingAmount)) }
 
     struct MethodSummary: Identifiable {
         let method: PaymentMethod
         let inflow: Double
         let outflow: Double
         let txCount: Int
+        let currency: String
 
         var id: PaymentMethod { method }
-        var net: Double { AccountingMath.roundCents(inflow - outflow) }
+        var net: Double {
+            AccountingMath.roundCurrency(inflow - outflow, currency: CurrencyCode.from(currency))
+        }
     }
 
-    func methodSummaries() -> [MethodSummary] {
+    func methodSummaries(in target: String? = nil, fx: ExchangeRateService? = nil) -> [MethodSummary] {
+        let targetCur = target ?? displayCurrency
+        let code = CurrencyCode.from(targetCur)
         var inflowMap: [PaymentMethod: Double] = [:]
         var outflowMap: [PaymentMethod: Double] = [:]
         var countMap: [PaymentMethod: Int] = [:]
 
+        func convertVal(_ amount: Double, from cur: String) -> Double {
+            if let fx { return fx.convert(amount, from: cur, to: targetCur) }
+            return amount
+        }
+
         for project in projects {
             for payment in project.payments {
-                inflowMap[payment.method, default: 0] += payment.amount
+                inflowMap[payment.method, default: 0] += convertVal(payment.amount, from: payment.currency)
                 countMap[payment.method, default: 0] += 1
             }
         }
 
         for entry in commissions {
-            inflowMap[entry.receivedMethod, default: 0] += entry.grossAmount
+            inflowMap[entry.receivedMethod, default: 0] += convertVal(entry.grossAmount, from: entry.currency)
             countMap[entry.receivedMethod, default: 0] += 1
             if entry.payoutStatus == .sent {
                 let outMethod = entry.payoutMethod ?? entry.receivedMethod
-                outflowMap[outMethod, default: 0] += entry.netToSend
+                outflowMap[outMethod, default: 0] += convertVal(entry.netToSend, from: entry.currency)
                 countMap[outMethod, default: 0] += 1
             }
         }
 
         for sale in sales where sale.amountPaid > 0 {
-            inflowMap[sale.method, default: 0] += sale.amountPaid
+            inflowMap[sale.method, default: 0] += convertVal(sale.amountPaid, from: sale.currency)
             countMap[sale.method, default: 0] += 1
         }
 
         return PaymentMethod.allCases.map { method in
             MethodSummary(
                 method: method,
-                inflow: AccountingMath.roundCents(inflowMap[method, default: 0]),
-                outflow: AccountingMath.roundCents(outflowMap[method, default: 0]),
-                txCount: countMap[method, default: 0]
+                inflow: AccountingMath.roundCurrency(inflowMap[method, default: 0], currency: code),
+                outflow: AccountingMath.roundCurrency(outflowMap[method, default: 0], currency: code),
+                txCount: countMap[method, default: 0],
+                currency: targetCur
             )
         }
         .sorted { lhs, rhs in
@@ -428,7 +538,7 @@ final class AccountingStore {
                 id: "comm-in-\(entry.id.uuidString)",
                 date: entry.date,
                 title: "\(owner) (\(AppFormatters.percent(entry.commissionPercent)))",
-                subtitle: "Ganancia: \(AppFormatters.money(entry.commissionFee)) • A enviar: \(AppFormatters.money(entry.netToSend))",
+                subtitle: "Ganancia: \(AppFormatters.money(entry.commissionFee, currency: entry.currency)) • A enviar: \(AppFormatters.money(entry.netToSend, currency: entry.currency))",
                 amount: entry.grossAmount,
                 isOutflow: false,
                 currency: entry.currency,
@@ -480,26 +590,16 @@ final class AccountingStore {
         lines.append("📊 Estado de Cuenta — \(name)")
         lines.append("")
 
-        var grandTotal = 0.0
-        var grandPaid = 0.0
-
         for project in clientProjects {
-            grandTotal += project.totalAmount
-            grandPaid += project.totalPaid
-            lines.append("\(AppFormatters.compactAmount(project.totalAmount))$ \(project.title)")
+            lines.append("\(AppFormatters.money(project.totalAmount, currency: project.currency)) — \(project.title)")
             for payment in project.payments.sorted(by: { $0.date < $1.date }) {
                 let d = AppFormatters.shortMonthDay(payment.date)
-                let amt = AppFormatters.compactAmount(payment.amount)
-                lines.append("- \(d) - \(amt) \(payment.currency) - \(payment.method.displayName)")
+                let amt = AppFormatters.money(payment.amount, currency: payment.currency)
+                lines.append("- \(d) - \(amt) - \(payment.method.displayName)")
             }
-            lines.append("  Pagado: \(AppFormatters.money(project.totalPaid)) | Resta: \(AppFormatters.money(project.remainingAmount))")
+            lines.append("  Pagado: \(AppFormatters.money(project.totalPaid, currency: project.currency)) | Resta: \(AppFormatters.money(project.remainingAmount, currency: project.currency))")
             lines.append("")
         }
-
-        let grandRemaining = AccountingMath.remaining(total: grandTotal, paid: grandPaid)
-        lines.append("Total Proyectos: \(AppFormatters.money(grandTotal))")
-        lines.append("Total Pagado: \(AppFormatters.money(grandPaid))")
-        lines.append("Saldo Pendiente: \(AppFormatters.money(grandRemaining))")
         return lines.joined(separator: "\n")
     }
 }

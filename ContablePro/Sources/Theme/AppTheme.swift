@@ -23,15 +23,51 @@ enum AppTheme {
 }
 
 enum AppFormatters {
+    private static let copFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.groupingSeparator = "."
+        f.decimalSeparator = ","
+        f.maximumFractionDigits = 0
+        f.minimumFractionDigits = 0
+        return f
+    }()
+
+    private static let usdFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.groupingSeparator = ","
+        f.decimalSeparator = "."
+        f.maximumFractionDigits = 2
+        f.minimumFractionDigits = 2
+        return f
+    }()
+
     static func money(_ value: Double, currency: String = "USDT") -> String {
-        let formatted = String(format: "%.2f", AccountingMath.roundCents(value))
-        if currency == "USD" || currency == "$" {
-            return "$\(formatted)"
+        let code = CurrencyCode.from(currency)
+        let safe = value.isFinite ? value : 0
+        switch code {
+        case .cop:
+            let rounded = safe.rounded()
+            let formatted = copFormatter.string(from: NSNumber(value: rounded)) ?? String(format: "%.0f", rounded)
+            return "$\(formatted) COP"
+        case .usd:
+            let rounded = AccountingMath.roundCents(safe)
+            let formatted = usdFormatter.string(from: NSNumber(value: rounded)) ?? String(format: "%.2f", rounded)
+            return "$\(formatted) USD"
+        case .usdt:
+            let rounded = AccountingMath.roundCents(safe)
+            let formatted = usdFormatter.string(from: NSNumber(value: rounded)) ?? String(format: "%.2f", rounded)
+            return "\(formatted) USDT"
         }
-        return "$\(formatted) \(currency)"
     }
 
-    static func compactAmount(_ value: Double) -> String {
+    static func compactAmount(_ value: Double, currency: String = "USDT") -> String {
+        let code = CurrencyCode.from(currency)
+        if code == .cop {
+            let rounded = value.isFinite ? value.rounded() : 0
+            return copFormatter.string(from: NSNumber(value: rounded)) ?? String(format: "%.0f", rounded)
+        }
         let rounded = AccountingMath.roundCents(value)
         if rounded.truncatingRemainder(dividingBy: 1) == 0 {
             return String(format: "%.0f", rounded)

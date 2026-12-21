@@ -443,12 +443,55 @@ struct BackupSnapshot: Codable {
     var sales: [Sale]
 }
 
+// MARK: - Currencies
+
+enum CurrencyCode: String, Codable, CaseIterable, Identifiable {
+    case usdt = "USDT"
+    case cop = "COP"
+    case usd = "USD"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .usdt: return "USDT"
+        case .cop: return "COP"
+        case .usd: return "USD"
+        }
+    }
+
+    var fractionDigits: Int {
+        switch self {
+        case .cop: return 0
+        case .usdt, .usd: return 2
+        }
+    }
+
+    static func from(_ raw: String) -> CurrencyCode {
+        switch raw.uppercased() {
+        case "COP": return .cop
+        case "USD", "$": return .usd
+        default: return .usdt
+        }
+    }
+}
+
 // MARK: - Pure Math Helpers (Testable Without UI)
 
 enum AccountingMath {
     static func roundCents(_ value: Double) -> Double {
         guard value.isFinite else { return 0 }
         return (value * 100.0).rounded() / 100.0
+    }
+
+    static func roundCurrency(_ value: Double, currency: CurrencyCode) -> Double {
+        guard value.isFinite else { return 0 }
+        switch currency {
+        case .cop:
+            return value.rounded()
+        case .usdt, .usd:
+            return roundCents(value)
+        }
     }
 
     static func sum(_ values: [Double]) -> Double {

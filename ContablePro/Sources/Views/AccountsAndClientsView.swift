@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct AccountsAndClientsView: View {
     @Environment(AccountingStore.self) private var store
+    @Environment(ExchangeRateService.self) private var fx
 
     @State private var showAddClient = false
     @State private var editingClient: Client? = nil
@@ -61,9 +62,10 @@ struct AccountsAndClientsView: View {
     }
 
     private var paymentAccountsSection: some View {
-        let summaries = store.methodSummaries()
+        let cur = store.displayCurrency
+        let summaries = store.methodSummaries(in: cur, fx: fx)
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Métodos de Pago y Saldos")
+            Text("Métodos de Pago y Saldos (\(cur))")
                 .font(.headline)
                 .foregroundStyle(.white)
 
@@ -75,13 +77,13 @@ struct AccountsAndClientsView: View {
                             Text(item.method.displayName)
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(.white)
-                            Text("Entradas: \(AppFormatters.compactAmount(item.inflow))$ • Salidas: \(AppFormatters.compactAmount(item.outflow))$")
+                            Text("Entradas: \(AppFormatters.compactAmount(item.inflow, currency: item.currency)) • Salidas: \(AppFormatters.compactAmount(item.outflow, currency: item.currency)) \(item.currency)")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) {
-                            Text(AppFormatters.money(item.net))
+                            Text(AppFormatters.money(item.net, currency: item.currency))
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(item.net > 0 ? AppTheme.success : .secondary)
                             Text("\(item.txCount) mov.")
@@ -157,11 +159,20 @@ struct AccountsAndClientsView: View {
 
     private var backupSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Respaldo de Datos (JSON)")
+            Text("Protección Anti-Borrado y Respaldo")
                 .font(.headline)
                 .foregroundStyle(.white)
 
-            VStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .foregroundStyle(AppTheme.success)
+                        .font(.title3)
+                    Text("Auto-respaldo activo en Keychain + app Archivos (En mi iPhone → ContablePro → ContablePro_AutoBackup.json). Cuando actualices el IPA en ESign, instala encima sin desinstalar para conservar todo.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
                 if let backupURL = temporaryBackupURL() {
                     ShareLink(item: backupURL) {
                         Label("Exportar Respaldo JSON", systemImage: "square.and.arrow.up")

@@ -2,16 +2,21 @@ import SwiftUI
 
 struct DashboardView: View {
     @Environment(AccountingStore.self) private var store
+    @Environment(ExchangeRateService.self) private var fx
     @Binding var selectedTab: MainTab
 
     @State private var showQuickPaymentSheet = false
     @State private var showQuickCommissionSheet = false
     @State private var showQuickSaleSheet = false
+    @State private var showAISheet = false
+
+    private var cur: String { store.displayCurrency }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 18) {
+                VStack(spacing: 16) {
+                    currencyAndRateBar
                     heroBalanceCard
                     quickActionsRow
                     kpiGrid
@@ -24,6 +29,24 @@ struct DashboardView: View {
             .background(AppTheme.background.ignoresSafeArea())
             .navigationTitle("ContablePro")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showAISheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sparkles")
+                            Text("IA")
+                                .font(.caption.weight(.bold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            LinearGradient(colors: [AppTheme.accentPurple, AppTheme.accent], startPoint: .leading, endPoint: .trailing),
+                            in: Capsule()
+                        )
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         selectedTab = .accounts
@@ -33,6 +56,9 @@ struct DashboardView: View {
                             .foregroundStyle(AppTheme.accent)
                     }
                 }
+            }
+            .sheet(isPresented: $showAISheet) {
+                WalletAIView()
             }
             .sheet(isPresented: $showQuickPaymentSheet) {
                 if let firstProject = store.projects.first {
@@ -50,25 +76,86 @@ struct DashboardView: View {
         }
     }
 
+    private var currencyAndRateBar: some View {
+        HStack(spacing: 10) {
+            // Display currency switcher
+            HStack(spacing: 4) {
+                ForEach(CurrencyCode.allCases) { code in
+                    let selected = store.displayCurrency == code.rawValue
+                    Button {
+                        store.displayCurrency = code.rawValue
+                    } label: {
+                        Text(code.rawValue)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(selected ? .white : .secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(selected ? AppTheme.accent : Color.clear, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(AppTheme.surface, in: Capsule())
+
+            Spacer()
+
+            // Live Binance FX Pill
+            Button {
+                Task { await fx.refreshRates() }
+            } label: {
+                HStack(spacing: 5) {
+                    if fx.isLoading {
+                        ProgressView().scaleEffect(0.65)
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(AppTheme.warning)
+                    }
+                    Text("1 USDT = \(AppFormatters.compactAmount(fx.effectiveUsdtToCop, currency: "COP")) COP")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    Capsule()
+                        .fill(AppTheme.surface)
+                        .overlay(Capsule().stroke(AppTheme.warning.opacity(0.4), lineWidth: 1))
+                )
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
     private var heroBalanceCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let ownInflow = store.totalOwnInflow(in: cur, fx: fx)
+        let netCash = store.totalNetCashInAccounts(in: cur, fx: fx)
+        let receivable = store.totalProjectsRemaining(in: cur, fx: fx) + store.totalSalesPending(in: cur, fx: fx)
+        let toSend = store.totalCommissionPendingToSend(in: cur, fx: fx)
+
+        return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Ingresos Propios Recibidos")
+                    Text("Ingresos Propios Recibidos (\(cur))")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.white.opacity(0.72))
-                    Text(AppFormatters.money(store.totalOwnInflow))
-                        .font(.system(size: 32, weight: .bold, design: .rounded))
+                    Text(AppFormatters.money(ownInflow, currency: cur))
+                        .font(.system(size: 30, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
-                        .minimumScaleFactor(0.7)
+                        .minimumScaleFactor(0.65)
                         .lineLimit(1)
                 }
                 Spacer()
-                Image(systemName: "sparkles")
-                    .font(.title2)
-                    .foregroundStyle(AppTheme.accent)
-                    .padding(10)
-                    .background(Color.white.opacity(0.08), in: Circle())
+                Button {
+                    showAISheet = true
+                } label: {
+                    Image(systemName: "sparkles")
+                        .font(.title2)
+                        .foregroundStyle(AppTheme.accent)
+                        .padding(10)
+                        .background(Color.white.opacity(0.08), in: Circle())
+                }
             }
 
             Divider().overlay(Color.white.opacity(0.12))
@@ -78,27 +165,33 @@ struct DashboardView: View {
                     Text("En Cuentas")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.65))
-                    Text(AppFormatters.money(store.totalNetCashInAccounts))
-                        .font(.subheadline.weight(.bold))
+                    Text(AppFormatters.money(netCash, currency: cur))
+                        .font(.caption.weight(.bold))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
                 Spacer()
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Por Cobrar")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.65))
-                    Text(AppFormatters.money(store.totalProjectsRemaining + store.totalSalesPending))
-                        .font(.subheadline.weight(.bold))
+                    Text(AppFormatters.money(receivable, currency: cur))
+                        .font(.caption.weight(.bold))
                         .foregroundStyle(AppTheme.warning)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 3) {
                     Text("Por Enviar (%)")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.65))
-                    Text(AppFormatters.money(store.totalCommissionPendingToSend))
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(store.totalCommissionPendingToSend > 0 ? AppTheme.danger : AppTheme.success)
+                    Text(AppFormatters.money(toSend, currency: cur))
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(toSend > 0 ? AppTheme.danger : AppTheme.success)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
             }
         }
@@ -155,9 +248,9 @@ struct DashboardView: View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
             Button { selectedTab = .projects } label: {
                 MetricMiniCard(
-                    title: "Proyectos Activos",
-                    value: AppFormatters.money(store.totalProjectsRemaining),
-                    subtitle: "Pagado: \(AppFormatters.compactAmount(store.totalProjectsPaid))$ / \(AppFormatters.compactAmount(store.totalProjectsValue))$",
+                    title: "Proyectos por Cobrar",
+                    value: AppFormatters.money(store.totalProjectsRemaining(in: cur, fx: fx), currency: cur),
+                    subtitle: "Pagado: \(AppFormatters.compactAmount(store.totalProjectsPaid(in: cur, fx: fx), currency: cur)) \(cur)",
                     icon: "folder.fill",
                     tint: AppTheme.warning
                 )
@@ -167,8 +260,8 @@ struct DashboardView: View {
             Button { selectedTab = .commissions } label: {
                 MetricMiniCard(
                     title: "Ganancia Comisiones",
-                    value: AppFormatters.money(store.totalCommissionEarned),
-                    subtitle: "Por enviar: \(AppFormatters.compactAmount(store.totalCommissionPendingToSend))$",
+                    value: AppFormatters.money(store.totalCommissionEarned(in: cur, fx: fx), currency: cur),
+                    subtitle: "Por enviar: \(AppFormatters.compactAmount(store.totalCommissionPendingToSend(in: cur, fx: fx), currency: cur)) \(cur)",
                     icon: "percent",
                     tint: AppTheme.accentPurple
                 )
@@ -178,20 +271,20 @@ struct DashboardView: View {
             Button { selectedTab = .sales } label: {
                 MetricMiniCard(
                     title: "Ventas Totales",
-                    value: AppFormatters.money(store.totalSalesRevenue),
-                    subtitle: "Ganancia: \(AppFormatters.compactAmount(store.totalSalesProfit))$",
+                    value: AppFormatters.money(store.totalSalesRevenue(in: cur, fx: fx), currency: cur),
+                    subtitle: "Ganancia: \(AppFormatters.compactAmount(store.totalSalesProfit(in: cur, fx: fx), currency: cur)) \(cur)",
                     icon: "bag.fill",
                     tint: AppTheme.accent
                 )
             }
             .buttonStyle(.plain)
 
-            Button { selectedTab = .accounts } label: {
+            Button { showAISheet = true } label: {
                 MetricMiniCard(
-                    title: "Clientes & Productos",
+                    title: "IA Wallet & FX",
                     value: "\(store.clients.count) Clientes",
-                    subtitle: "\(store.products.count) productos en catálogo",
-                    icon: "person.2.fill",
+                    subtitle: "Tasa: \(fx.manualUsdtCopOverride != nil ? "Manual" : "Binance/FX")",
+                    icon: "brain.head.profile",
                     tint: AppTheme.success
                 )
             }
@@ -200,10 +293,10 @@ struct DashboardView: View {
     }
 
     private var paymentMethodsStrip: some View {
-        let activeMethods = store.methodSummaries().filter { $0.txCount > 0 }
+        let activeMethods = store.methodSummaries(in: cur, fx: fx).filter { $0.txCount > 0 }
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Saldos por Método de Pago")
+                Text("Saldos por Método (\(cur))")
                     .font(.headline)
                     .foregroundStyle(.white)
                 Spacer()
@@ -229,7 +322,7 @@ struct DashboardView: View {
                                     Text(item.method.displayName)
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(.secondary)
-                                    Text(AppFormatters.money(item.net))
+                                    Text(AppFormatters.money(item.net, currency: item.currency))
                                         .font(.subheadline.weight(.bold))
                                         .foregroundStyle(.white)
                                     Text("\(item.txCount) mov.")

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SalesView: View {
     @Environment(AccountingStore.self) private var store
+    @Environment(ExchangeRateService.self) private var fx
 
     enum SubTab: String, CaseIterable, Identifiable {
         case sales = "Ventas"
@@ -11,9 +12,12 @@ struct SalesView: View {
 
     @State private var activeSubTab: SubTab = .sales
     @State private var showAddSale = false
+    @State private var editingSale: Sale? = nil
     @State private var showAddProduct = false
     @State private var editingProduct: Product? = nil
     @State private var saleForAbono: Sale? = nil
+
+    private var cur: String { store.displayCurrency }
 
     var body: some View {
         NavigationStack {
@@ -58,6 +62,9 @@ struct SalesView: View {
             .sheet(isPresented: $showAddSale) {
                 AddSaleSheet()
             }
+            .sheet(item: $editingSale) { sale in
+                AddSaleSheet(editingSale: sale)
+            }
             .sheet(isPresented: $showAddProduct) {
                 ProductEditorSheet(existing: nil)
             }
@@ -74,18 +81,23 @@ struct SalesView: View {
 
     @ViewBuilder
     private var salesContent: some View {
+        let rev = store.totalSalesRevenue(in: cur, fx: fx)
+        let collected = store.totalSalesCollected(in: cur, fx: fx)
+        let profit = store.totalSalesProfit(in: cur, fx: fx)
+        let pending = store.totalSalesPending(in: cur, fx: fx)
+
         HStack(spacing: 12) {
             MetricMiniCard(
-                title: "Total Vendido",
-                value: AppFormatters.money(store.totalSalesRevenue),
-                subtitle: "Cobrado: \(AppFormatters.compactAmount(store.totalSalesCollected))$",
+                title: "Total Vendido (\(cur))",
+                value: AppFormatters.money(rev, currency: cur),
+                subtitle: "Cobrado: \(AppFormatters.compactAmount(collected, currency: cur)) \(cur)",
                 icon: "cart.fill",
                 tint: AppTheme.accent
             )
             MetricMiniCard(
-                title: "Ganancia Neta",
-                value: AppFormatters.money(store.totalSalesProfit),
-                subtitle: store.totalSalesPending > 0 ? "Fiado: \(AppFormatters.compactAmount(store.totalSalesPending))$" : "Todo cobrado",
+                title: "Ganancia Neta (\(cur))",
+                value: AppFormatters.money(profit, currency: cur),
+                subtitle: pending > 0 ? "Fiado: \(AppFormatters.compactAmount(pending, currency: cur)) \(cur)" : "Todo cobrado",
                 icon: "chart.line.uptrend.xyaxis",
                 tint: AppTheme.success
             )
@@ -104,6 +116,7 @@ struct SalesView: View {
             ForEach(store.sales) { sale in
                 SaleCardView(
                     sale: sale,
+                    onEdit: { editingSale = sale },
                     onAbono: { saleForAbono = sale },
                     onDelete: { store.deleteSale(id: sale.id) }
                 )
@@ -163,7 +176,7 @@ struct SalesView: View {
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(.white)
                             if product.cost > 0 {
-                                Text("Gan: +\(AppFormatters.compactAmount(product.unitProfit))$")
+                                Text("Gan: +\(AppFormatters.compactAmount(product.unitProfit, currency: product.currency)) \(product.currency)")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(AppTheme.success)
                             }
@@ -179,6 +192,7 @@ struct SalesView: View {
 
 private struct SaleCardView: View {
     let sale: Sale
+    let onEdit: () -> Void
     let onAbono: () -> Void
     let onDelete: () -> Void
 
@@ -222,13 +236,13 @@ private struct SaleCardView: View {
             .padding(10)
             .background(AppTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-            HStack {
+            HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Total: \(AppFormatters.money(sale.total, currency: sale.currency))")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
                     if sale.remaining > 0.005 {
-                        Text("Pagado: \(AppFormatters.compactAmount(sale.amountPaid))$ • Resta: \(AppFormatters.compactAmount(sale.remaining))$")
+                        Text("Pagado: \(AppFormatters.compactAmount(sale.amountPaid, currency: sale.currency)) • Resta: \(AppFormatters.compactAmount(sale.remaining, currency: sale.currency)) \(sale.currency)")
                             .font(.caption2)
                             .foregroundStyle(AppTheme.warning)
                     } else if sale.profit > 0 {
@@ -247,6 +261,14 @@ private struct SaleCardView: View {
                         .background(AppTheme.accent, in: Capsule())
                         .buttonStyle(.plain)
                 }
+                Button(action: onEdit) {
+                    Image(systemName: "pencil")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.accent)
+                        .padding(7)
+                        .background(AppTheme.accent.opacity(0.16), in: Circle())
+                }
+                .buttonStyle(.plain)
                 Button(role: .destructive, action: onDelete) {
                     Image(systemName: "trash")
                         .font(.caption)
@@ -273,7 +295,7 @@ struct ProductEditorSheet: View {
     @State private var category = "Digital"
     @State private var priceText = ""
     @State private var costText = "0"
-    @State private var currency = "USDT"
+    @State private var currency = "COP"
     @State private var iconName = "shippingbox.fill"
     @State private var isDigital = true
     @State private var stockText = "10"
@@ -303,9 +325,9 @@ struct ProductEditorSheet: View {
                     TextField("Costo (para calcular ganancia)", text: $costText)
                         .keyboardType(.decimalPad)
                     Picker("Moneda", selection: $currency) {
+                        Text("COP").tag("COP")
                         Text("USDT").tag("USDT")
                         Text("USD").tag("USD")
-                        Text("COP").tag("COP")
                     }
                 }
 
@@ -365,16 +387,19 @@ struct ProductEditorSheet: View {
                 }
             }
             .onAppear {
-                guard let existing else { return }
-                name = existing.name
-                category = existing.category
-                priceText = AppFormatters.compactAmount(existing.price)
-                costText = AppFormatters.compactAmount(existing.cost)
-                currency = existing.currency
-                iconName = existing.iconName
-                isDigital = existing.isDigital
-                stockText = "\(existing.stock ?? 0)"
-                notes = existing.notes
+                if let existing {
+                    name = existing.name
+                    category = existing.category
+                    priceText = AppFormatters.compactAmount(existing.price, currency: "USDT")
+                    costText = AppFormatters.compactAmount(existing.cost, currency: "USDT")
+                    currency = existing.currency
+                    iconName = existing.iconName
+                    isDigital = existing.isDigital
+                    stockText = "\(existing.stock ?? 0)"
+                    notes = existing.notes
+                } else {
+                    currency = store.displayCurrency
+                }
             }
         }
     }
@@ -411,17 +436,18 @@ struct ProductEditorSheet: View {
     }
 }
 
-// MARK: - New Sale Sheet
+// MARK: - New / Edit Sale Sheet
 
 struct AddSaleSheet: View {
     @Environment(AccountingStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
+    var editingSale: Sale? = nil
+
     @State private var selectedClientId: UUID? = nil
     @State private var walkInName = ""
     @State private var items: [SaleItem] = []
 
-    // Quick custom item fields
     @State private var customItemName = ""
     @State private var customItemPrice = ""
     @State private var customItemCost = "0"
@@ -431,7 +457,7 @@ struct AddSaleSheet: View {
     @State private var paidInFull = true
     @State private var partialPaidText = "0"
     @State private var method: PaymentMethod = .nequi
-    @State private var currency = "USDT"
+    @State private var currency = "COP"
     @State private var date = Date()
     @State private var note = ""
 
@@ -465,6 +491,15 @@ struct AddSaleSheet: View {
                             Text(client.name).tag(Optional(client.id))
                         }
                     }
+                    .onChange(of: selectedClientId) { _, newValue in
+                        if editingSale == nil, let client = store.client(for: newValue) {
+                            let learned = WalletIntelligenceEngine.learnedProfile(for: client, in: store)
+                            if learned.transactionCount > 0 {
+                                currency = learned.preferredCurrency
+                                method = learned.preferredMethod
+                            }
+                        }
+                    }
                     if selectedClientId == nil {
                         TextField("Nombre del comprador", text: $walkInName)
                     }
@@ -483,7 +518,7 @@ struct AddSaleSheet: View {
                                                 .font(.caption.weight(.bold))
                                                 .foregroundStyle(.white)
                                                 .lineLimit(1)
-                                            Text("+\(AppFormatters.compactAmount(product.price))$")
+                                            Text("+\(AppFormatters.money(product.price, currency: product.currency))")
                                                 .font(.caption2.weight(.semibold))
                                                 .foregroundStyle(AppTheme.success)
                                         }
@@ -552,9 +587,9 @@ struct AddSaleSheet: View {
                             .keyboardType(.decimalPad)
                     }
                     Picker("Moneda", selection: $currency) {
+                        Text("COP").tag("COP")
                         Text("USDT").tag("USDT")
                         Text("USD").tag("USD")
-                        Text("COP").tag("COP")
                     }
                     DatePicker("Fecha", selection: $date, displayedComponents: [.date])
                 }
@@ -568,7 +603,7 @@ struct AddSaleSheet: View {
                     TextField("Detalles de entrega...", text: $note)
                 }
             }
-            .navigationTitle("Nueva Venta")
+            .navigationTitle(editingSale == nil ? "Nueva Venta" : "Editar Venta")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -577,6 +612,22 @@ struct AddSaleSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Guardar") { save() }
                         .disabled(items.isEmpty)
+                }
+            }
+            .onAppear {
+                if let editingSale {
+                    selectedClientId = editingSale.clientId
+                    walkInName = editingSale.customerName
+                    items = editingSale.items
+                    discountText = AppFormatters.compactAmount(editingSale.discount, currency: "USDT")
+                    paidInFull = editingSale.remaining <= 0.005
+                    partialPaidText = AppFormatters.compactAmount(editingSale.amountPaid, currency: "USDT")
+                    method = editingSale.method
+                    currency = editingSale.currency
+                    date = editingSale.date
+                    note = editingSale.note
+                } else {
+                    currency = store.displayCurrency
                 }
             }
         }
@@ -617,18 +668,31 @@ struct AddSaleSheet: View {
             ? total
             : min(total, max(0, Double(partialPaidText.replacingOccurrences(of: ",", with: ".")) ?? 0))
 
-        let sale = Sale(
-            clientId: selectedClientId,
-            customerName: resolvedCustomerName,
-            date: date,
-            items: items,
-            discount: discount,
-            amountPaid: paidAmount,
-            currency: currency,
-            method: method,
-            note: note
-        )
-        store.addSale(sale)
+        if var updated = editingSale {
+            updated.clientId = selectedClientId
+            updated.customerName = resolvedCustomerName
+            updated.date = date
+            updated.items = items
+            updated.discount = discount
+            updated.amountPaid = paidAmount
+            updated.currency = currency
+            updated.method = method
+            updated.note = note
+            store.updateSale(updated)
+        } else {
+            let sale = Sale(
+                clientId: selectedClientId,
+                customerName: resolvedCustomerName,
+                date: date,
+                items: items,
+                discount: discount,
+                amountPaid: paidAmount,
+                currency: currency,
+                method: method,
+                note: note
+            )
+            store.addSale(sale)
+        }
         dismiss()
     }
 }
@@ -674,7 +738,7 @@ private struct AddSaleAbonoSheet: View {
                 }
             }
             .onAppear {
-                amountText = AppFormatters.compactAmount(sale.remaining)
+                amountText = AppFormatters.compactAmount(sale.remaining, currency: "USDT")
             }
         }
     }

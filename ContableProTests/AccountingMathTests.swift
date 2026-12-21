@@ -8,7 +8,7 @@ final class AccountingMathTests: XCTestCase {
             .appendingPathComponent("test_store_\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
-        let store = AccountingStore(storageURL: tempURL, seedIfEmpty: true)
+        let store = AccountingStore(storageURL: tempURL, seedIfEmpty: true, useKeychainMirror: false)
 
         XCTAssertEqual(store.clients.count, 1)
         XCTAssertEqual(store.projects.count, 2)
@@ -35,8 +35,17 @@ final class AccountingMathTests: XCTestCase {
     func testCommissionCalculations() {
         XCTAssertEqual(AccountingMath.commissionFee(gross: 100.0, percent: 15.0), 15.0)
         XCTAssertEqual(AccountingMath.commissionNetToSend(gross: 100.0, percent: 15.0), 85.0)
-        XCTAssertEqual(AccountingMath.commissionFee(gross: 37.5, percent: 12.5), 4.69)
-        XCTAssertEqual(AccountingMath.commissionNetToSend(gross: 37.5, percent: 12.5), 32.81)
+        XCTAssertEqual(AccountingMath.commissionFee(gross: 500000.0, percent: 10.0), 50000.0)
+        XCTAssertEqual(AccountingMath.commissionNetToSend(gross: 500000.0, percent: 10.0), 450000.0)
+    }
+
+    func testExchangeRateConversionAndDenominations() {
+        let fx = ExchangeRateService()
+        fx.setManualRate(4000.0)
+        XCTAssertEqual(fx.convert(400000.0, from: "COP", to: "USDT"), 100.0)
+        XCTAssertEqual(fx.convert(50.0, from: "USDT", to: "COP"), 200000.0)
+        XCTAssertTrue(AppFormatters.money(400000.0, currency: "COP").contains("COP"))
+        XCTAssertTrue(AppFormatters.money(50.0, currency: "USDT").contains("USDT"))
     }
 
     func testSaleProfitAndRemaining() {

@@ -3,10 +3,13 @@ import UIKit
 
 struct ProjectsView: View {
     @Environment(AccountingStore.self) private var store
+    @Environment(ExchangeRateService.self) private var fx
 
     @State private var selectedClientId: UUID? = nil
     @State private var showAddProject = false
     @State private var copiedBanner = false
+
+    private var cur: String { store.displayCurrency }
 
     private var filteredProjects: [DebtProject] {
         guard let selectedClientId else { return store.projects }
@@ -14,15 +17,19 @@ struct ProjectsView: View {
     }
 
     private var filteredTotal: Double {
-        AccountingMath.sum(filteredProjects.map(\.totalAmount))
+        let sum = filteredProjects.reduce(0.0) { $0 + fx.convert($1.totalAmount, from: $1.currency, to: cur) }
+        return AccountingMath.roundCurrency(sum, currency: CurrencyCode.from(cur))
     }
 
     private var filteredPaid: Double {
-        AccountingMath.sum(filteredProjects.map(\.totalPaid))
+        let sum = filteredProjects.reduce(0.0) { acc, p in
+            acc + p.payments.reduce(0.0) { $0 + fx.convert($1.amount, from: $1.currency, to: cur) }
+        }
+        return AccountingMath.roundCurrency(sum, currency: CurrencyCode.from(cur))
     }
 
     private var filteredRemaining: Double {
-        AccountingMath.sum(filteredProjects.map(\.remainingAmount))
+        AccountingMath.roundCurrency(max(0, filteredTotal - filteredPaid), currency: CurrencyCode.from(cur))
     }
 
     var body: some View {
@@ -138,10 +145,10 @@ struct ProjectsView: View {
         VStack(spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Saldo Pendiente")
+                    Text("Saldo Pendiente (\(cur))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text(AppFormatters.money(filteredRemaining))
+                    Text(AppFormatters.money(filteredRemaining, currency: cur))
                         .font(.title2.weight(.bold))
                         .foregroundStyle(filteredRemaining > 0 ? AppTheme.warning : AppTheme.success)
                 }
@@ -150,8 +157,8 @@ struct ProjectsView: View {
                     Text("Pagado / Total")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text("\(AppFormatters.compactAmount(filteredPaid))$ / \(AppFormatters.compactAmount(filteredTotal))$")
-                        .font(.subheadline.weight(.bold))
+                    Text("\(AppFormatters.compactAmount(filteredPaid, currency: cur)) / \(AppFormatters.compactAmount(filteredTotal, currency: cur)) \(cur)")
+                        .font(.caption.weight(.bold))
                         .foregroundStyle(.white)
                 }
             }
@@ -183,7 +190,7 @@ private struct ProjectCardView: View {
                 }
                 Spacer()
                 StatusChip(
-                    text: project.isPaidOff ? "Pagado" : "Resta \(AppFormatters.compactAmount(project.remainingAmount))$",
+                    text: project.isPaidOff ? "Pagado" : "Resta \(AppFormatters.compactAmount(project.remainingAmount, currency: project.currency)) \(project.currency)",
                     tint: project.isPaidOff ? AppTheme.success : AppTheme.warning
                 )
             }
@@ -221,7 +228,7 @@ private struct ProjectCardView: View {
     }
 }
 
-// MARK: - Project Detail
+// MARK: - Project Detail (With Full Edit for Project & Every Payment)
 
 struct ProjectDetailView: View {
     @Environment(AccountingStore.self) private var store
@@ -229,6 +236,8 @@ struct ProjectDetailView: View {
 
     let projectId: UUID
     @State private var showAddPayment = false
+    @State private var showEditProject = false
+    @State private var editingPayment: ProjectPayment? = nil
     @State private var showDeleteConfirm = false
 
     private var project: DebtProject? {
@@ -247,7 +256,7 @@ struct ProjectDetailView: View {
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(AppTheme.accent)
                                     Text(AppFormatters.money(project.remainingAmount, currency: project.currency))
-                                        .font(.system(size: 30, weight: .bold, design: .rounded))
+                                        .font(.system(size: 28, weight: .bold, design: .rounded))
                                         .foregroundStyle(project.isPaidOff ? AppTheme.success : AppTheme.warning)
                                     Text("Pendiente de \(AppFormatters.money(project.totalAmount, currency: project.currency))")
                                         .font(.caption)
@@ -258,7 +267,7 @@ struct ProjectDetailView: View {
                                     Text("\(Int((project.progress * 100).rounded()))%")
                                         .font(.title2.weight(.bold))
                                         .foregroundStyle(.white)
-                                    Text("Pagado: \(AppFormatters.compactAmount(project.totalPaid))$")
+                                    Text("Pagado: \(AppFormatters.compactAmount(project.totalPaid, currency: project.currency))")
                                         .font(.caption)
                                         .foregroundStyle(AppTheme.success)
                                 }
@@ -281,33 +290,38 @@ struct ProjectDetailView: View {
                         .listRowBackground(AppTheme.surface)
                     }
 
-                    Section("Historial de Abonos (\(project.payments.count))") {
+                    Section("Historial de Abonos (\(project.payments.count)) • Toca para editar") {
                         if project.payments.isEmpty {
                             Text("Todavía no hay abonos registrados.")
                                 .foregroundStyle(.secondary)
                                 .listRowBackground(AppTheme.surface)
                         } else {
                             ForEach(project.payments.sorted(by: { $0.date > $1.date })) { payment in
-                                HStack(spacing: 12) {
-                                    PaymentMethodIcon(method: payment.method, size: 38)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(payment.method.displayName)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.white)
-                                        Text(AppFormatters.fullDate(payment.date))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                        if !payment.note.isEmpty {
-                                            Text(payment.note)
-                                                .font(.caption2)
-                                                .foregroundStyle(AppTheme.accent)
+                                Button {
+                                    editingPayment = payment
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        PaymentMethodIcon(method: payment.method, size: 38)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(payment.method.displayName)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(.white)
+                                            Text(AppFormatters.fullDate(payment.date))
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                            if !payment.note.isEmpty {
+                                                Text(payment.note)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(AppTheme.accent)
+                                            }
                                         }
+                                        Spacer()
+                                        Text("+\(AppFormatters.money(payment.amount, currency: payment.currency))")
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundStyle(AppTheme.success)
                                     }
-                                    Spacer()
-                                    Text("+\(AppFormatters.compactAmount(payment.amount)) \(payment.currency)")
-                                        .font(.subheadline.weight(.bold))
-                                        .foregroundStyle(AppTheme.success)
                                 }
+                                .buttonStyle(.plain)
                                 .listRowBackground(AppTheme.surface)
                                 .swipeActions(edge: .trailing) {
                                     Button(role: .destructive) {
@@ -333,8 +347,21 @@ struct ProjectDetailView: View {
                 .background(AppTheme.background.ignoresSafeArea())
                 .navigationTitle(project.title)
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Editar") {
+                            showEditProject = true
+                        }
+                    }
+                }
                 .sheet(isPresented: $showAddPayment) {
                     AddProjectPaymentSheet(projectId: project.id, allowProjectSelection: false)
+                }
+                .sheet(isPresented: $showEditProject) {
+                    AddProjectSheet(editingProject: project)
+                }
+                .sheet(item: $editingPayment) { payment in
+                    AddProjectPaymentSheet(projectId: project.id, allowProjectSelection: false, editingPayment: payment)
                 }
                 .confirmationDialog("¿Eliminar este proyecto y todos sus abonos?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
                     Button("Eliminar Proyecto", role: .destructive) {
@@ -351,13 +378,14 @@ struct ProjectDetailView: View {
     }
 }
 
-// MARK: - Add Project Sheet
+// MARK: - Add / Edit Project Sheet
 
 struct AddProjectSheet: View {
     @Environment(AccountingStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
     var preselectedClientId: UUID? = nil
+    var editingProject: DebtProject? = nil
 
     @State private var selectedClientId: UUID? = nil
     @State private var newClientName: String = ""
@@ -390,14 +418,14 @@ struct AddProjectSheet: View {
                         .keyboardType(.decimalPad)
                     Picker("Moneda", selection: $currency) {
                         Text("USDT").tag("USDT")
-                        Text("USD").tag("USD")
                         Text("COP").tag("COP")
+                        Text("USD").tag("USD")
                     }
                     TextField("Categoría (opcional)", text: $category)
                     TextField("Notas (opcional)", text: $notes)
                 }
             }
-            .navigationTitle("Nuevo Proyecto")
+            .navigationTitle(editingProject == nil ? "Nuevo Proyecto" : "Editar Proyecto")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -409,7 +437,17 @@ struct AddProjectSheet: View {
                 }
             }
             .onAppear {
-                selectedClientId = preselectedClientId ?? store.clients.first?.id
+                if let editingProject {
+                    selectedClientId = editingProject.clientId
+                    title = editingProject.title
+                    totalAmountText = AppFormatters.compactAmount(editingProject.totalAmount, currency: "USDT")
+                    currency = editingProject.currency
+                    category = editingProject.category
+                    notes = editingProject.notes
+                } else {
+                    selectedClientId = preselectedClientId ?? store.clients.first?.id
+                    currency = store.displayCurrency
+                }
             }
         }
     }
@@ -433,20 +471,30 @@ struct AddProjectSheet: View {
             finalClientId = created.id
         }
 
-        let project = DebtProject(
-            clientId: finalClientId,
-            title: title.trimmingCharacters(in: .whitespaces),
-            totalAmount: parsedAmount,
-            currency: currency,
-            category: category,
-            notes: notes
-        )
-        store.addProject(project)
+        if var updated = editingProject {
+            updated.clientId = finalClientId
+            updated.title = title.trimmingCharacters(in: .whitespaces)
+            updated.totalAmount = parsedAmount
+            updated.currency = currency
+            updated.category = category
+            updated.notes = notes
+            store.updateProject(updated)
+        } else {
+            let project = DebtProject(
+                clientId: finalClientId,
+                title: title.trimmingCharacters(in: .whitespaces),
+                totalAmount: parsedAmount,
+                currency: currency,
+                category: category,
+                notes: notes
+            )
+            store.addProject(project)
+        }
         dismiss()
     }
 }
 
-// MARK: - Add Project Payment Sheet
+// MARK: - Add / Edit Project Payment Sheet
 
 struct AddProjectPaymentSheet: View {
     @Environment(AccountingStore.self) private var store
@@ -454,6 +502,7 @@ struct AddProjectPaymentSheet: View {
 
     @State var projectId: UUID
     var allowProjectSelection: Bool = false
+    var editingPayment: ProjectPayment? = nil
 
     @State private var amountText: String = ""
     @State private var method: PaymentMethod = .nequi
@@ -468,7 +517,7 @@ struct AddProjectPaymentSheet: View {
                     Section("Proyecto") {
                         Picker("Aplicar abono a", selection: $projectId) {
                             ForEach(store.projects) { project in
-                                Text("\(project.title) (Resta \(AppFormatters.compactAmount(project.remainingAmount))$)").tag(project.id)
+                                Text("\(project.title) (Resta \(AppFormatters.money(project.remainingAmount, currency: project.currency)))").tag(project.id)
                             }
                         }
                     }
@@ -479,8 +528,8 @@ struct AddProjectPaymentSheet: View {
                         .keyboardType(.decimalPad)
                     Picker("Moneda", selection: $currency) {
                         Text("USDT").tag("USDT")
-                        Text("USD").tag("USD")
                         Text("COP").tag("COP")
+                        Text("USD").tag("USD")
                     }
                     DatePicker("Fecha del pago", selection: $date, displayedComponents: [.date])
                 }
@@ -494,7 +543,7 @@ struct AddProjectPaymentSheet: View {
                     TextField("Referencia, comprobante...", text: $note)
                 }
             }
-            .navigationTitle("Registrar Abono")
+            .navigationTitle(editingPayment == nil ? "Registrar Abono" : "Editar Abono")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -505,6 +554,23 @@ struct AddProjectPaymentSheet: View {
                         .disabled(parsedAmount <= 0)
                 }
             }
+            .onAppear {
+                if let editingPayment {
+                    amountText = AppFormatters.compactAmount(editingPayment.amount, currency: "USDT")
+                    method = editingPayment.method
+                    currency = editingPayment.currency
+                    date = editingPayment.date
+                    note = editingPayment.note
+                } else if let project = store.projects.first(where: { $0.id == projectId }) {
+                    currency = project.currency
+                    if let client = store.client(for: project.clientId) {
+                        let learned = WalletIntelligenceEngine.learnedProfile(for: client, in: store)
+                        if learned.transactionCount > 0 {
+                            method = learned.preferredMethod
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -513,14 +579,23 @@ struct AddProjectPaymentSheet: View {
     }
 
     private func save() {
-        let payment = ProjectPayment(
-            date: date,
-            amount: parsedAmount,
-            currency: currency,
-            method: method,
-            note: note
-        )
-        store.addPayment(payment, toProject: projectId)
+        if var updated = editingPayment {
+            updated.date = date
+            updated.amount = parsedAmount
+            updated.currency = currency
+            updated.method = method
+            updated.note = note
+            store.updatePayment(updated, inProject: projectId)
+        } else {
+            let payment = ProjectPayment(
+                date: date,
+                amount: parsedAmount,
+                currency: currency,
+                method: method,
+                note: note
+            )
+            store.addPayment(payment, toProject: projectId)
+        }
         dismiss()
     }
 }
