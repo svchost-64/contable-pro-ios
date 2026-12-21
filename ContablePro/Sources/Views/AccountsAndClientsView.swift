@@ -1,0 +1,329 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct AccountsAndClientsView: View {
+    @Environment(AccountingStore.self) private var store
+
+    @State private var showAddClient = false
+    @State private var editingClient: Client? = nil
+    @State private var showImporter = false
+    @State private var showResetConfirm = false
+    @State private var alertMessage: String? = nil
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 18) {
+                    paymentAccountsSection
+                    clientsSection
+                    backupSection
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .background(AppTheme.background.ignoresSafeArea())
+            .navigationTitle("Cuentas y Clientes")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showAddClient = true
+                    } label: {
+                        Image(systemName: "person.badge.plus")
+                            .font(.title3)
+                    }
+                }
+            }
+            .sheet(isPresented: $showAddClient) {
+                ClientEditorSheet(existing: nil)
+            }
+            .sheet(item: $editingClient) { client in
+                ClientEditorSheet(existing: client)
+            }
+            .fileImporter(
+                isPresented: $showImporter,
+                allowedContentTypes: [.json],
+                allowsMultipleSelection: false
+            ) { result in
+                handleImport(result)
+            }
+            .confirmationDialog("¿Restaurar al saldo inicial (Brawl Stars + 8BP IOS)?", isPresented: $showResetConfirm, titleVisibility: .visible) {
+                Button("Restaurar Saldo Inicial", role: .destructive) {
+                    store.resetToInitialSeed()
+                }
+                Button("Cancelar", role: .cancel) {}
+            }
+            .alert("Respaldo", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(alertMessage ?? "")
+            }
+        }
+    }
+
+    private var paymentAccountsSection: some View {
+        let summaries = store.methodSummaries()
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Métodos de Pago y Saldos")
+                .font(.headline)
+                .foregroundStyle(.white)
+
+            VStack(spacing: 10) {
+                ForEach(summaries) { item in
+                    HStack(spacing: 12) {
+                        PaymentMethodIcon(method: item.method, size: 42)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.method.displayName)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(.white)
+                            Text("Entradas: \(AppFormatters.compactAmount(item.inflow))$ • Salidas: \(AppFormatters.compactAmount(item.outflow))$")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(AppFormatters.money(item.net))
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(item.net > 0 ? AppTheme.success : .secondary)
+                            Text("\(item.txCount) mov.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    if item.id != summaries.last?.id {
+                        Divider().overlay(AppTheme.border)
+                    }
+                }
+            }
+            .glassCard(padding: 14)
+        }
+    }
+
+    private var clientsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Directorio de Clientes (\(store.clients.count))")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Spacer()
+                Button("+ Agregar") {
+                    showAddClient = true
+                }
+                .font(.caption.weight(.bold))
+                .foregroundStyle(AppTheme.accent)
+            }
+
+            if store.clients.isEmpty {
+                EmptyStateCard(
+                    icon: "person.2.fill",
+                    title: "Sin clientes",
+                    message: "Agrega tus clientes de proyectos, comisiones % o ventas.",
+                    actionTitle: "Nuevo Cliente"
+                ) {
+                    showAddClient = true
+                }
+            } else {
+                ForEach(store.clients) { client in
+                    Button {
+                        editingClient = client
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: client.type.systemImage)
+                                .font(.title3)
+                                .foregroundStyle(AppTheme.accent)
+                                .frame(width: 40, height: 40)
+                                .background(AppTheme.accent.opacity(0.16), in: Circle())
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(client.name)
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(.white)
+                                Text(client.type.label + (client.defaultCommissionPercent > 0 ? " • \(AppFormatters.percent(client.defaultCommissionPercent))" : ""))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .glassCard(padding: 14)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var backupSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Respaldo de Datos (JSON)")
+                .font(.headline)
+                .foregroundStyle(.white)
+
+            VStack(spacing: 10) {
+                if let backupURL = temporaryBackupURL() {
+                    ShareLink(item: backupURL) {
+                        Label("Exportar Respaldo JSON", systemImage: "square.and.arrow.up")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(AppTheme.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+
+                Button {
+                    showImporter = true
+                } label: {
+                    Label("Importar Respaldo JSON", systemImage: "square.and.arrow.down")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(AppTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button(role: .destructive) {
+                    showResetConfirm = true
+                } label: {
+                    Label("Restaurar Saldo Inicial", systemImage: "arrow.counterclockwise")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.danger)
+                        .padding(.top, 4)
+                }
+            }
+            .glassCard(padding: 14)
+        }
+    }
+
+    private func temporaryBackupURL() -> URL? {
+        guard let data = try? store.exportJSONData() else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ContablePro_Backup.json")
+        try? data.write(to: url, options: .atomic)
+        return url
+    }
+
+    private func handleImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                try store.importJSONData(data)
+                alertMessage = "Respaldo importado correctamente."
+            } catch {
+                alertMessage = "Error al importar: \(error.localizedDescription)"
+            }
+        case .failure(let error):
+            alertMessage = "No se pudo abrir el archivo: \(error.localizedDescription)"
+        }
+    }
+}
+
+struct ClientEditorSheet: View {
+    @Environment(AccountingStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    let existing: Client?
+
+    @State private var name = ""
+    @State private var alias = ""
+    @State private var contact = ""
+    @State private var type: ClientType = .mixed
+    @State private var commissionText = "10"
+    @State private var notes = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Información del Cliente") {
+                    TextField("Nombre", text: $name)
+                    TextField("Alias / etiqueta (opcional)", text: $alias)
+                    TextField("WhatsApp / Telegram (opcional)", text: $contact)
+                    Picker("Tipo principal", selection: $type) {
+                        ForEach(ClientType.allCases) { t in
+                            Text(t.label).tag(t)
+                        }
+                    }
+                }
+
+                if type == .commissionPassThrough || type == .mixed {
+                    Section("Comisión por defecto") {
+                        HStack {
+                            Text("Porcentaje (%)")
+                            Spacer()
+                            TextField("10", text: $commissionText)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: 80)
+                        }
+                    }
+                }
+
+                Section("Notas") {
+                    TextField("Notas internas", text: $notes)
+                }
+
+                if let existing {
+                    Section {
+                        Button(role: .destructive) {
+                            store.deleteClient(id: existing.id)
+                            dismiss()
+                        } label: {
+                            Label("Eliminar Cliente", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+            .navigationTitle(existing == nil ? "Nuevo Cliente" : "Editar Cliente")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancelar") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Guardar") { save() }
+                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .onAppear {
+                guard let existing else { return }
+                name = existing.name
+                alias = existing.alias
+                contact = existing.contact
+                type = existing.type
+                commissionText = AppFormatters.compactAmount(existing.defaultCommissionPercent)
+                notes = existing.notes
+            }
+        }
+    }
+
+    private func save() {
+        let pct = max(0, min(100, Double(commissionText.replacingOccurrences(of: ",", with: ".")) ?? 0))
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        if var updated = existing {
+            updated.name = trimmed
+            updated.alias = alias
+            updated.contact = contact
+            updated.type = type
+            updated.defaultCommissionPercent = pct
+            updated.notes = notes
+            store.updateClient(updated)
+        } else {
+            let created = Client(
+                name: trimmed,
+                alias: alias,
+                contact: contact,
+                type: type,
+                defaultCommissionPercent: pct,
+                notes: notes
+            )
+            store.addClient(created)
+        }
+        dismiss()
+    }
+}
