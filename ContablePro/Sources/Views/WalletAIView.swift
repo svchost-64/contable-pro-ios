@@ -9,6 +9,7 @@ struct WalletAIView: View {
         let id = UUID()
         let isUser: Bool
         let text: String
+        var actionsExecuted: [String] = []
     }
 
     @State private var convAmountText = "100"
@@ -17,12 +18,7 @@ struct WalletAIView: View {
     @State private var manualRateText = ""
 
     @State private var promptText = ""
-    @State private var messages: [ChatMessage] = [
-        ChatMessage(
-            isUser: false,
-            text: "¡Hola! Soy tu IA conectada a tu wallet. Pregúntame por tus saldos, comisiones pendientes, ventas, o escribe algo como \"500000 cop a usdt\"."
-        )
-    ]
+    @State private var messages: [ChatMessage] = []
     @State private var isThinking = false
     @State private var showAISettings = false
 
@@ -235,31 +231,46 @@ struct WalletAIView: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(messages) { msg in
-                    HStack {
-                        if msg.isUser { Spacer(minLength: 32) }
-                        Text(msg.text)
-                            .font(.caption)
-                            .foregroundStyle(.white)
-                            .padding(10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(msg.isUser ? AppTheme.accent : AppTheme.surfaceElevated)
-                            )
-                        if !msg.isUser { Spacer(minLength: 32) }
+                    VStack(alignment: msg.isUser ? .trailing : .leading, spacing: 6) {
+                        HStack {
+                            if msg.isUser { Spacer(minLength: 32) }
+                            Text(msg.text)
+                                .font(.caption)
+                                .foregroundStyle(.white)
+                                .padding(10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(msg.isUser ? AppTheme.accent : AppTheme.surfaceElevated)
+                                )
+                            if !msg.isUser { Spacer(minLength: 32) }
+                        }
+
+                        ForEach(msg.actionsExecuted, id: \.self) { actionText in
+                            HStack(spacing: 6) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(AppTheme.success)
+                                Text(actionText)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(AppTheme.success)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(AppTheme.success.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
                     }
                 }
 
                 if isThinking {
                     HStack(spacing: 6) {
                         ProgressView().scaleEffect(0.75)
-                        Text("Analizando tu wallet...")
+                        Text("Pensando...")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
                 }
 
                 HStack(spacing: 8) {
-                    TextField("Pregunta algo o escribe \"300000 cop a usdt\"", text: $promptText)
+                    TextField("Ej: Registra 50000 COP de Juan al 10% por Nequi", text: $promptText)
                         .font(.caption)
                         .padding(10)
                         .background(AppTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -332,6 +343,7 @@ struct WalletAIView: View {
     private func sendMessage() {
         let q = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
+        let priorHistory = messages.map { AIChatTurn(isUser: $0.isUser, text: $0.text) }
         promptText = ""
         messages.append(ChatMessage(isUser: true, text: q))
 
@@ -344,8 +356,18 @@ struct WalletAIView: View {
             Task {
                 defer { isThinking = false }
                 do {
-                    let reply = try await WalletIntelligenceEngine.askCloudGemini(question: q, apiKey: apiKey, store: store, fx: fx)
-                    messages.append(ChatMessage(isUser: false, text: reply))
+                    let outcome = try await WalletIntelligenceEngine.askCloudGemini(
+                        question: q,
+                        history: priorHistory,
+                        apiKey: apiKey,
+                        store: store,
+                        fx: fx
+                    )
+                    messages.append(ChatMessage(
+                        isUser: false,
+                        text: outcome.replyText,
+                        actionsExecuted: outcome.executedSummaries
+                    ))
                 } catch {
                     let fallback = WalletIntelligenceEngine.answerLocally(question: q, store: store, fx: fx)
                     messages.append(ChatMessage(isUser: false, text: "\(fallback)\n\n(Modo local — detalle API: \(error.localizedDescription))"))
