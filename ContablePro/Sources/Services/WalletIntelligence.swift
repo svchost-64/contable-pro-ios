@@ -232,16 +232,17 @@ enum WalletIntelligenceEngine {
         if trimmedKey.hasPrefix("AQ.") {
             // Vertex AI Express Mode key format
             endpoints = [
-                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=\(encodedKey)",
-                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.0-flash:generateContent?key=\(encodedKey)",
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=\(encodedKey)"
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.5-flash-lite:generateContent?key=\(encodedKey)",
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.5-flash:generateContent?key=\(encodedKey)",
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=\(encodedKey)",
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=\(encodedKey)"
             ]
         } else {
             // Standard Google AI Studio key format (AIza...)
             endpoints = [
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=\(encodedKey)",
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=\(encodedKey)",
-                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=\(encodedKey)"
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=\(encodedKey)",
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=\(encodedKey)",
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.5-flash-lite:generateContent?key=\(encodedKey)"
             ]
         }
 
