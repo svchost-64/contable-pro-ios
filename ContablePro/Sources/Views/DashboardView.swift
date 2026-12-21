@@ -92,7 +92,7 @@ struct DashboardView: View {
                 PersonalExpenseEditorSheet(existing: nil)
             }
             .sheet(isPresented: $showSmartCaptureSheet) {
-                SmartCaptureSheet()
+                AutomationHubView()
             }
         }
     }
@@ -248,9 +248,9 @@ struct DashboardView: View {
                 showSmartCaptureSheet = true
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "bell.badge.fill")
+                    Image(systemName: "bolt.badge.checkmark.fill")
                         .foregroundStyle(AppTheme.warning)
-                    Text("Pegar Notificación de Nequi / Binance / Banco")
+                    Text("Captura Automática (Atajos iOS + Binance API)")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
                     Spacer()

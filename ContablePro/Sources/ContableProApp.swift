@@ -4,12 +4,14 @@ import SwiftUI
 struct ContableProApp: App {
     @State private var store = AccountingStore()
     @State private var fxService = ExchangeRateService()
+    @State private var binanceSync = BinanceSyncService()
 
     var body: some Scene {
         WindowGroup {
             MainTabView()
                 .environment(store)
                 .environment(fxService)
+                .environment(binanceSync)
                 .preferredColorScheme(.dark)
                 .task {
                     await fxService.refreshRates()
