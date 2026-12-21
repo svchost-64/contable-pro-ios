@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 
 struct AccountsAndClientsView: View {
     @Environment(AccountingStore.self) private var store
@@ -8,6 +9,8 @@ struct AccountsAndClientsView: View {
     @State private var showAddClient = false
     @State private var editingClient: Client? = nil
     @State private var showImporter = false
+    @State private var showPasteImport = false
+    @State private var pastedJSONText = ""
     @State private var showResetConfirm = false
     @State private var alertMessage: String? = nil
 
@@ -42,10 +45,53 @@ struct AccountsAndClientsView: View {
             }
             .fileImporter(
                 isPresented: $showImporter,
-                allowedContentTypes: [.json],
+                allowedContentTypes: [.json, .plainText, .data, .item],
                 allowsMultipleSelection: false
             ) { result in
                 handleImport(result)
+            }
+            .sheet(isPresented: $showPasteImport) {
+                NavigationStack {
+                    VStack(spacing: 12) {
+                        Text("Pega aquí el texto JSON que copiaste antes o el contenido de ContablePro_Backup.json:")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        TextEditor(text: $pastedJSONText)
+                            .font(.system(.caption, design: .monospaced))
+                            .padding(8)
+                            .background(AppTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                        Button {
+                            if let clip = UIPasteboard.general.string {
+                                pastedJSONText = clip
+                            }
+                        } label: {
+                            Label("Pegar desde Portapapeles", systemImage: "doc.on.clipboard")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(AppTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                    }
+                    .padding(16)
+                    .background(AppTheme.background.ignoresSafeArea())
+                    .navigationTitle("Pegar Respaldo JSON")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancelar") { showPasteImport = false }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Restaurar") {
+                                importFromRawString(pastedJSONText)
+                                showPasteImport = false
+                            }
+                            .disabled(pastedJSONText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                }
             }
             .confirmationDialog("¿Restaurar al saldo inicial (Brawl Stars + 8BP IOS)?", isPresented: $showResetConfirm, titleVisibility: .visible) {
                 Button("Restaurar Saldo Inicial", role: .destructive) {
@@ -187,7 +233,7 @@ struct AccountsAndClientsView: View {
                 Button {
                     showImporter = true
                 } label: {
-                    Label("Importar Respaldo JSON", systemImage: "square.and.arrow.down")
+                    Label("Importar Archivo JSON", systemImage: "square.and.arrow.down")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
@@ -195,6 +241,38 @@ struct AccountsAndClientsView: View {
                         .background(AppTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
+
+                HStack(spacing: 10) {
+                    Button {
+                        if let data = try? store.exportJSONData(), let text = String(data: data, encoding: .utf8) {
+                            UIPasteboard.general.string = text
+                            alertMessage = "Respaldo JSON copiado al portapapeles. Puedes guardarlo en Notas o WhatsApp."
+                        } else {
+                            alertMessage = "No se pudo generar el JSON."
+                        }
+                    } label: {
+                        Label("Copiar JSON", systemImage: "doc.on.doc")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(AppTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        pastedJSONText = ""
+                        showPasteImport = true
+                    } label: {
+                        Label("Pegar JSON", systemImage: "doc.on.clipboard")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(AppTheme.accentPurple.opacity(0.35), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 Button(role: .destructive) {
                     showResetConfirm = true
@@ -225,12 +303,26 @@ struct AccountsAndClientsView: View {
             do {
                 let data = try Data(contentsOf: url)
                 try store.importJSONData(data)
-                alertMessage = "Respaldo importado correctamente."
+                alertMessage = "Respaldo importado: \(store.clients.count) clientes, \(store.projects.count) proyectos, \(store.commissions.count) comisiones, \(store.sales.count) ventas."
             } catch {
-                alertMessage = "Error al importar: \(error.localizedDescription)"
+                alertMessage = "Error al importar archivo: \(error.localizedDescription)"
             }
         case .failure(let error):
             alertMessage = "No se pudo abrir el archivo: \(error.localizedDescription)"
+        }
+    }
+
+    private func importFromRawString(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = trimmed.data(using: .utf8) else {
+            alertMessage = "El texto pegado no es UTF-8 válido."
+            return
+        }
+        do {
+            try store.importJSONData(data)
+            alertMessage = "Respaldo restaurado: \(store.clients.count) clientes, \(store.projects.count) proyectos, \(store.commissions.count) comisiones, \(store.sales.count) ventas."
+        } catch {
+            alertMessage = "JSON inválido: \(error.localizedDescription)"
         }
     }
 }

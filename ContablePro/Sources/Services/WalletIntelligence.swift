@@ -201,15 +201,49 @@ enum WalletIntelligenceEngine {
         return "Conversión (\(fx.sourceName)): \(AppFormatters.money(amount, currency: fromCur)) = \(AppFormatters.money(converted, currency: toCur))"
     }
 
-    /// Optional cloud AI call using Gemini GenerateContent API if the user configures an API key.
+    enum CloudAIError: LocalizedError {
+        case invalidURL
+        case httpError(Int, String)
+        case emptyResponse
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidURL:
+                return "URL inválida"
+            case .httpError(let code, let detail):
+                return "HTTP \(code): \(detail)"
+            case .emptyResponse:
+                return "Respuesta vacía de Gemini"
+            }
+        }
+    }
+
+    /// Optional cloud AI call supporting both Google AI Studio keys (`AIza...`) and Vertex AI Express keys (`AQ....`).
     static func askCloudGemini(
         question: String,
         apiKey: String,
         store: AccountingStore,
         fx: ExchangeRateService
     ) async throws -> String {
-        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=\(apiKey)"
-        guard let url = URL(string: urlString) else { throw URLError(.badURL) }
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let encodedKey = trimmedKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmedKey
+
+        let endpoints: [String]
+        if trimmedKey.hasPrefix("AQ.") {
+            // Vertex AI Express Mode key format
+            endpoints = [
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=\(encodedKey)",
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.0-flash:generateContent?key=\(encodedKey)",
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=\(encodedKey)"
+            ]
+        } else {
+            // Standard Google AI Studio key format (AIza...)
+            endpoints = [
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=\(encodedKey)",
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=\(encodedKey)",
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=\(encodedKey)"
+            ]
+        }
 
         let target = store.displayCurrency
         let learnedSummaries = store.clients.map { client -> String in
@@ -234,20 +268,13 @@ enum WalletIntelligenceEngine {
 
         let body: [String: Any] = [
             "contents": [
-                ["parts": [["text": context]]]
+                [
+                    "role": "user",
+                    "parts": [["text": context]]
+                ]
             ]
         ]
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 15
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw URLError(.badServerResponse)
-        }
+        let payload = try JSONSerialization.data(withJSONObject: body)
 
         struct GeminiResponse: Decodable {
             struct Candidate: Decodable {
@@ -260,10 +287,41 @@ enum WalletIntelligenceEngine {
             let candidates: [Candidate]?
         }
 
-        let decoded = try JSONDecoder().decode(GeminiResponse.self, from: data)
-        if let text = decoded.candidates?.first?.content.parts.compactMap(\.text).joined(separator: "\n"), !text.isEmpty {
-            return text
+        struct GoogleErrorEnvelope: Decodable {
+            struct ErrDetail: Decodable { let message: String? }
+            let error: ErrDetail?
         }
-        return answerLocally(question: question, store: store, fx: fx)
+
+        var lastError: Error = CloudAIError.emptyResponse
+
+        for endpoint in endpoints {
+            guard let url = URL(string: endpoint) else { continue }
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.timeoutInterval = 18
+            request.httpBody = payload
+
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
+                if statusCode == 200 {
+                    let decoded = try JSONDecoder().decode(GeminiResponse.self, from: data)
+                    if let text = decoded.candidates?.first?.content.parts.compactMap(\.text).joined(separator: "\n"), !text.isEmpty {
+                        return text
+                    }
+                    lastError = CloudAIError.emptyResponse
+                } else {
+                    let apiMsg = (try? JSONDecoder().decode(GoogleErrorEnvelope.self, from: data))?.error?.message
+                        ?? String(data: data.prefix(160), encoding: .utf8)
+                        ?? "Error desconocido"
+                    lastError = CloudAIError.httpError(statusCode, apiMsg)
+                }
+            } catch {
+                lastError = error
+            }
+        }
+
+        throw lastError
     }
 }

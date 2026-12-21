@@ -348,7 +348,7 @@ struct WalletAIView: View {
                     messages.append(ChatMessage(isUser: false, text: reply))
                 } catch {
                     let fallback = WalletIntelligenceEngine.answerLocally(question: q, store: store, fx: fx)
-                    messages.append(ChatMessage(isUser: false, text: "\(fallback)\n\n(Modo local: no se pudo conectar con Gemini)"))
+                    messages.append(ChatMessage(isUser: false, text: "\(fallback)\n\n(Modo local — detalle API: \(error.localizedDescription))"))
                 }
             }
         }
