@@ -410,6 +410,109 @@ struct Sale: Identifiable, Codable, Hashable {
     }
 }
 
+// MARK: - Personal Expenses & Real Bank/Wallet Balances
+
+enum ExpenseCategory: String, Codable, CaseIterable, Identifiable {
+    case ropa
+    case comida
+    case transporte
+    case casa
+    case salud
+    case entretenimiento
+    case tecnologia
+    case negocio
+    case otro
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .ropa: return "Ropa"
+        case .comida: return "Comida"
+        case .transporte: return "Transporte"
+        case .casa: return "Casa / Servicios"
+        case .salud: return "Salud"
+        case .entretenimiento: return "Ocio"
+        case .tecnologia: return "Tecnología"
+        case .negocio: return "Negocio"
+        case .otro: return "Otro"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .ropa: return "tshirt.fill"
+        case .comida: return "fork.knife"
+        case .transporte: return "car.fill"
+        case .casa: return "house.fill"
+        case .salud: return "heart.fill"
+        case .entretenimiento: return "gamecontroller.fill"
+        case .tecnologia: return "laptopcomputer"
+        case .negocio: return "briefcase.fill"
+        case .otro: return "ellipsis.circle.fill"
+        }
+    }
+}
+
+struct PersonalExpense: Identifiable, Codable, Hashable {
+    var id: UUID
+    var date: Date
+    var title: String
+    var category: ExpenseCategory
+    var amount: Double
+    var currency: String
+    var method: PaymentMethod
+    var note: String
+
+    init(
+        id: UUID = UUID(),
+        date: Date = Date(),
+        title: String,
+        category: ExpenseCategory = .otro,
+        amount: Double,
+        currency: String = "COP",
+        method: PaymentMethod = .efectivo,
+        note: String = ""
+    ) {
+        self.id = id
+        self.date = date
+        self.title = title
+        self.category = category
+        self.amount = amount
+        self.currency = currency
+        self.method = method
+        self.note = note
+    }
+}
+
+struct PersonalBankAccount: Identifiable, Codable, Hashable {
+    var id: UUID
+    var name: String
+    var method: PaymentMethod
+    var balance: Double
+    var currency: String
+    var updatedAt: Date
+    var notes: String
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        method: PaymentMethod,
+        balance: Double = 0,
+        currency: String = "COP",
+        updatedAt: Date = Date(),
+        notes: String = ""
+    ) {
+        self.id = id
+        self.name = name
+        self.method = method
+        self.balance = balance
+        self.currency = currency
+        self.updatedAt = updatedAt
+        self.notes = notes
+    }
+}
+
 // MARK: - Unified Activity Feed Item
 
 enum ActivityKind: String {
@@ -417,6 +520,7 @@ enum ActivityKind: String {
     case commissionIn = "Pago Comisión %"
     case commissionOut = "Envío Cliente %"
     case sale = "Venta"
+    case personalExpense = "Gasto Personal"
 }
 
 struct ActivityItem: Identifiable {
@@ -434,13 +538,15 @@ struct ActivityItem: Identifiable {
 // MARK: - Backup Snapshot
 
 struct BackupSnapshot: Codable {
-    var schemaVersion: Int = 1
+    var schemaVersion: Int = 2
     var exportedAt: Date = Date()
     var clients: [Client]
     var projects: [DebtProject]
     var commissions: [CommissionEntry]
     var products: [Product]
     var sales: [Sale]
+    var personalExpenses: [PersonalExpense]? = nil
+    var bankAccounts: [PersonalBankAccount]? = nil
 }
 
 // MARK: - Currencies

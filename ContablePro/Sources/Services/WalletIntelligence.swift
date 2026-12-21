@@ -227,6 +227,55 @@ enum WalletIntelligenceEngine {
         }
     }
 
+    /// Discovers live generateContent-capable Gemini models for this API key via Google's Models List API.
+    static func discoverAvailableModels(apiKey: String) async -> [String] {
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let encodedKey = trimmedKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmedKey
+        let listURLs = [
+            "https://generativelanguage.googleapis.com/v1beta/models?key=\(encodedKey)",
+            "https://aiplatform.googleapis.com/v1/publishers/google/models?key=\(encodedKey)"
+        ]
+
+        struct ModelsListResponse: Decodable {
+            struct ModelInfo: Decodable {
+                let name: String
+                let supportedGenerationMethods: [String]?
+            }
+            let models: [ModelInfo]?
+        }
+
+        for urlStr in listURLs {
+            guard let url = URL(string: urlStr) else { continue }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 10
+            if let (data, response) = try? await URLSession.shared.data(for: req),
+               let http = response as? HTTPURLResponse, http.statusCode == 200,
+               let decoded = try? JSONDecoder().decode(ModelsListResponse.self, from: data),
+               let models = decoded.models {
+                let usable = models.compactMap { info -> String? in
+                    let methods = info.supportedGenerationMethods ?? ["generateContent"]
+                    guard methods.contains("generateContent") else { return nil }
+                    let short = info.name.components(separatedBy: "/").last ?? info.name
+                    guard short.lowercased().contains("gemini"),
+                          !short.lowercased().contains("embedding"),
+                          !short.lowercased().contains("tts"),
+                          !short.lowercased().contains("image") else { return nil }
+                    return short
+                }
+                if !usable.isEmpty {
+                    // Prioritize newest flash models first
+                    return usable.sorted { lhs, rhs in
+                        let lFlash = lhs.contains("flash") ? 1 : 0
+                        let rFlash = rhs.contains("flash") ? 1 : 0
+                        if lFlash != rFlash { return lFlash > rFlash }
+                        return lhs > rhs
+                    }
+                }
+            }
+        }
+        return []
+    }
+
     @MainActor
     static func askCloudGemini(
         question: String,
@@ -238,22 +287,43 @@ enum WalletIntelligenceEngine {
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let encodedKey = trimmedKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmedKey
 
-        // Model priority: gemini-3.5-flash-lite first (required for new keys), with fallbacks on both Vertex AI & AI Studio.
-        let models = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash-lite"]
-        var endpoints: [String] = []
+        // 1. Build prioritized model list: cached/preferred -> live discovered -> broad fallbacks
+        var candidateModels: [String] = []
+        let savedModel = store.preferredGeminiModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !savedModel.isEmpty {
+            candidateModels.append(savedModel)
+        }
+        let discovered = await discoverAvailableModels(apiKey: trimmedKey)
+        for m in discovered where !candidateModels.contains(m) {
+            candidateModels.append(m)
+        }
+        let fallbackModels = [
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-lite",
+            "gemini-3.5-flash-lite",
+            "gemini-3-flash-preview",
+            "gemini-1.5-flash"
+        ]
+        for m in fallbackModels where !candidateModels.contains(m) {
+            candidateModels.append(m)
+        }
+
+        var endpoints: [(model: String, url: String)] = []
         if trimmedKey.hasPrefix("AQ.") {
-            for m in models {
-                endpoints.append("https://aiplatform.googleapis.com/v1/publishers/google/models/\(m):generateContent?key=\(encodedKey)")
+            for m in candidateModels {
+                endpoints.append((m, "https://aiplatform.googleapis.com/v1/publishers/google/models/\(m):generateContent?key=\(encodedKey)"))
             }
-            for m in models {
-                endpoints.append("https://generativelanguage.googleapis.com/v1beta/models/\(m):generateContent?key=\(encodedKey)")
+            for m in candidateModels {
+                endpoints.append((m, "https://generativelanguage.googleapis.com/v1beta/models/\(m):generateContent?key=\(encodedKey)"))
             }
         } else {
-            for m in models {
-                endpoints.append("https://generativelanguage.googleapis.com/v1beta/models/\(m):generateContent?key=\(encodedKey)")
+            for m in candidateModels {
+                endpoints.append((m, "https://generativelanguage.googleapis.com/v1beta/models/\(m):generateContent?key=\(encodedKey)"))
             }
-            for m in models {
-                endpoints.append("https://aiplatform.googleapis.com/v1/publishers/google/models/\(m):generateContent?key=\(encodedKey)")
+            for m in candidateModels {
+                endpoints.append((m, "https://aiplatform.googleapis.com/v1/publishers/google/models/\(m):generateContent?key=\(encodedKey)"))
             }
         }
 
@@ -296,12 +366,12 @@ enum WalletIntelligenceEngine {
 
         var lastError: Error = CloudAIError.emptyResponse
 
-        for endpoint in endpoints {
-            guard let url = URL(string: endpoint) else { continue }
+        for entry in endpoints {
+            guard let url = URL(string: entry.url) else { continue }
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.timeoutInterval = 20
+            request.timeoutInterval = 18
             request.httpBody = payload
 
             do {
@@ -310,6 +380,10 @@ enum WalletIntelligenceEngine {
                 if statusCode == 200 {
                     let decoded = try JSONDecoder().decode(GeminiResponse.self, from: data)
                     if let rawText = decoded.candidates?.first?.content.parts.compactMap(\.text).joined(separator: "\n"), !rawText.isEmpty {
+                        // Remember working model for instant next call
+                        if store.preferredGeminiModel.isEmpty {
+                            store.preferredGeminiModel = entry.model
+                        }
                         return applyActionsFromResponse(rawText, store: store)
                     }
                     lastError = CloudAIError.emptyResponse
@@ -317,7 +391,7 @@ enum WalletIntelligenceEngine {
                     let apiMsg = (try? JSONDecoder().decode(GoogleErrorEnvelope.self, from: data))?.error?.message
                         ?? String(data: data.prefix(180), encoding: .utf8)
                         ?? "Error desconocido"
-                    lastError = CloudAIError.httpError(statusCode, apiMsg)
+                    lastError = CloudAIError.httpError(statusCode, "[\(entry.model)] \(apiMsg)")
                 }
             } catch {
                 lastError = error
@@ -366,19 +440,34 @@ enum WalletIntelligenceEngine {
             return "- \(client.name) (tipo: \(client.type.label), moneda favorita: \(p.preferredCurrency), método favorito: \(p.preferredMethod.displayName), % defecto: \(client.defaultCommissionPercent)%)"
         }.joined(separator: "\n")
 
+        let expensesList = store.personalExpenses.sorted(by: { $0.date > $1.date }).map { e in
+            "- \(isoDate(e.date)) | \(e.title) (\(e.category.label)): -\(AppFormatters.money(e.amount, currency: e.currency)) por \(e.method.displayName)"
+        }.joined(separator: "\n")
+
+        let banksList = store.bankAccounts.map { b in
+            "- \(b.name) (\(b.method.displayName)): \(AppFormatters.money(b.balance, currency: b.currency))"
+        }.joined(separator: "\n")
+
         return """
         Eres el agente financiero IA completo de SvServices (dueño: SvChost64) dentro de la app iOS ContablePro.
-        TIENES ACCESO TOTAL al historial completo con fechas de clientes, proyectos, abonos, comisiones %, productos y ventas. Nunca digas que no puedes leer el historial: TODO está abajo.
+        TIENES ACCESO TOTAL al historial completo con fechas de clientes, proyectos, abonos, comisiones %, productos, ventas, gastos personales y saldos reales en bancos. Nunca digas que no puedes leer el historial: TODO está abajo.
         Responde en español, directo, preciso y útil.
 
         RESUMEN GLOBAL (\(target)):
         - Tasa Binance/FX: 1 USDT = \(fx.effectiveUsdtToCop) COP | 1 USD = \(fx.effectiveUsdToCop) COP (\(fx.sourceName))
-        - Ingresos propios: \(AppFormatters.money(store.totalOwnInflow(in: target, fx: fx), currency: target))
-        - Efectivo en cuentas: \(AppFormatters.money(store.totalNetCashInAccounts(in: target, fx: fx), currency: target))
+        - Ingresos propios negocio: \(AppFormatters.money(store.totalOwnInflow(in: target, fx: fx), currency: target))
+        - Dinero real en mis bancos: \(AppFormatters.money(store.totalRealBankBalance(in: target, fx: fx), currency: target))
+        - Mis gastos personales: \(AppFormatters.money(store.totalPersonalExpenses(in: target, fx: fx), currency: target))
         - Por cobrar proyectos: \(AppFormatters.money(store.totalProjectsRemaining(in: target, fx: fx), currency: target))
         - Ganancia comisiones: \(AppFormatters.money(store.totalCommissionEarned(in: target, fx: fx), currency: target))
         - Por enviar comisiones: \(AppFormatters.money(store.totalCommissionPendingToSend(in: target, fx: fx), currency: target))
         - Ventas totales: \(AppFormatters.money(store.totalSalesRevenue(in: target, fx: fx), currency: target)) (ganancia: \(AppFormatters.money(store.totalSalesProfit(in: target, fx: fx), currency: target)))
+
+        MIS BANCOS Y CUENTAS REALES:
+        \(banksList.isEmpty ? "Ninguno" : banksList)
+
+        MIS GASTOS PERSONALES (CON FECHAS):
+        \(expensesList.isEmpty ? "Ninguno" : expensesList)
 
         CLIENTES:
         \(clientsList.isEmpty ? "Ninguno" : clientsList)
@@ -396,10 +485,10 @@ enum WalletIntelligenceEngine {
         \(productsList.isEmpty ? "Ninguno" : productsList)
 
         ACCIONES REALES QUE PUEDES EJECUTAR:
-        Si el usuario te pide registrar, editar, abonar, marcar enviado, eliminar, cambiar moneda o generar un resumen en imagen para un cliente, incluye UNO O MÁS bloques exactamente así al final de tu respuesta:
+        Si el usuario te pide registrar, editar, abonar, marcar enviado, eliminar, anotar un gasto personal, actualizar saldo de un banco, cambiar moneda o generar un resumen en imagen, incluye UNO O MÁS bloques exactamente así al final de tu respuesta:
         <ACTION>{"type":"..."}</ACTION>
 
-        Tipos permitidos (method: binance, nequi, usdt, paypal, bancolombia, daviplata, zelle, efectivo, transferencia; currency: COP, USDT o USD):
+        Tipos permitidos (method: binance, nequi, usdt, paypal, bancolombia, daviplata, zelle, efectivo, transferencia; currency: COP, USDT o USD; category: ropa, comida, transporte, casa, salud, entretenimiento, tecnologia, negocio, otro):
         1. {"type":"add_project_payment","project":"nombre proyecto","amount":50,"currency":"USDT","method":"nequi","note":""}
         2. {"type":"add_project","client":"nombre cliente","title":"nombre proyecto","totalAmount":300,"currency":"USDT","note":""}
         3. {"type":"delete_project","project":"nombre proyecto"}
@@ -410,8 +499,10 @@ enum WalletIntelligenceEngine {
         8. {"type":"add_product","name":"nombre producto","category":"Digital","price":40,"cost":10,"currency":"USDT"}
         9. {"type":"delete_product","name":"nombre producto"}
         10. {"type":"add_client","name":"nombre cliente","clientType":"debtProject|commissionPassThrough|salesCustomer|mixed","defaultCommissionPercent":10}
-        11. {"type":"change_display_currency","currency":"COP"}
-        12. {"type":"generate_client_receipt","client":"nombre cliente"}
+        11. {"type":"add_personal_expense","title":"Compré ropa","category":"ropa","amount":120000,"currency":"COP","method":"efectivo","deductFromBank":true,"note":""}
+        12. {"type":"set_bank_balance","method":"bancolombia","balance":1250000,"currency":"COP"}
+        13. {"type":"change_display_currency","currency":"COP"}
+        14. {"type":"generate_client_receipt","client":"nombre cliente"}
 
         Si solo preguntan o piden texto/resumen/historial, NO incluyas <ACTION> (salvo si piden imagen/comprobante -> usa generate_client_receipt).
         """
@@ -610,6 +701,26 @@ enum WalletIntelligenceEngine {
             let client = Client(name: name, type: cType, defaultCommissionPercent: pct)
             store.addClient(client)
             return ("Cliente creado: \(name)", nil)
+
+        case "add_personal_expense":
+            let title = (dict["title"] as? String ?? "Gasto").trimmingCharacters(in: .whitespaces)
+            let amount = parseDouble(dict["amount"])
+            guard amount > 0 else { return nil }
+            let catRaw = (dict["category"] as? String ?? "otro").lowercased()
+            let cat = ExpenseCategory(rawValue: catRaw) ?? .otro
+            let cur = (dict["currency"] as? String)?.uppercased() ?? "COP"
+            let method = parseMethod(dict["method"])
+            let deduct = (dict["deductFromBank"] as? Bool) ?? true
+            let exp = PersonalExpense(date: Date(), title: title, category: cat, amount: amount, currency: cur, method: method, note: dict["note"] as? String ?? "")
+            store.addPersonalExpense(exp, deductFromBank: deduct)
+            return ("Gasto personal registrado: \(title) por \(AppFormatters.money(amount, currency: cur)) (\(method.displayName))", nil)
+
+        case "set_bank_balance":
+            let method = parseMethod(dict["method"])
+            let balance = max(0, parseDouble(dict["balance"]))
+            let cur = (dict["currency"] as? String)?.uppercased() ?? "COP"
+            store.setBankBalance(method: method, balance: balance, currency: cur)
+            return ("Saldo real actualizado: \(method.displayName) = \(AppFormatters.money(balance, currency: cur))", nil)
 
         case "change_display_currency":
             let cur = (dict["currency"] as? String ?? "USDT").uppercased()

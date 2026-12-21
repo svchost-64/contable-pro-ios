@@ -8,8 +8,13 @@ final class AccountingStore {
     var commissions: [CommissionEntry] = []
     var products: [Product] = []
     var sales: [Sale] = []
+    var personalExpenses: [PersonalExpense] = []
+    var bankAccounts: [PersonalBankAccount] = []
     var lastError: String?
     var recoveredFromKeychain: Bool = false
+
+    /// Pending text received from iOS Shortcuts URL scheme (`contablepro://capture?text=...`)
+    var incomingCaptureText: String? = nil
 
     var displayCurrency: String {
         didSet {
@@ -23,6 +28,12 @@ final class AccountingStore {
         }
     }
 
+    var preferredGeminiModel: String {
+        didSet {
+            UserDefaults.standard.set(preferredGeminiModel, forKey: "contablepro_gemini_model")
+        }
+    }
+
     private let storageURL: URL
     private let autoBackupURL: URL
     private let useKeychainMirror: Bool
@@ -30,6 +41,7 @@ final class AccountingStore {
     init(storageURL: URL? = nil, seedIfEmpty: Bool = true, useKeychainMirror: Bool = true) {
         self.displayCurrency = UserDefaults.standard.string(forKey: "contablepro_display_currency") ?? "USDT"
         self.geminiApiKey = UserDefaults.standard.string(forKey: "contablepro_gemini_api_key") ?? ""
+        self.preferredGeminiModel = UserDefaults.standard.string(forKey: "contablepro_gemini_model") ?? ""
         self.useKeychainMirror = useKeychainMirror
 
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -75,6 +87,8 @@ final class AccountingStore {
             self.commissions = snapshot.commissions
             self.products = snapshot.products
             self.sales = snapshot.sales
+            self.personalExpenses = snapshot.personalExpenses ?? []
+            self.bankAccounts = snapshot.bankAccounts ?? Self.defaultBankAccounts()
             self.lastError = nil
             return true
         } catch {
@@ -100,13 +114,15 @@ final class AccountingStore {
 
     func exportJSONData() throws -> Data {
         let snapshot = BackupSnapshot(
-            schemaVersion: 1,
+            schemaVersion: 2,
             exportedAt: Date(),
             clients: clients,
             projects: projects,
             commissions: commissions,
             products: products,
-            sales: sales
+            sales: sales,
+            personalExpenses: personalExpenses,
+            bankAccounts: bankAccounts
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -123,6 +139,8 @@ final class AccountingStore {
         self.commissions = snapshot.commissions
         self.products = snapshot.products
         self.sales = snapshot.sales
+        self.personalExpenses = snapshot.personalExpenses ?? []
+        self.bankAccounts = snapshot.bankAccounts ?? Self.defaultBankAccounts()
         saveToDisk()
     }
 
@@ -184,6 +202,17 @@ final class AccountingStore {
         self.commissions = []
         self.products = []
         self.sales = []
+        self.personalExpenses = []
+        self.bankAccounts = Self.defaultBankAccounts()
+    }
+
+    static func defaultBankAccounts() -> [PersonalBankAccount] {
+        [
+            PersonalBankAccount(name: "Binance", method: .binance, balance: 0, currency: "USDT"),
+            PersonalBankAccount(name: "Nequi", method: .nequi, balance: 0, currency: "COP"),
+            PersonalBankAccount(name: "Bancolombia", method: .bancolombia, balance: 0, currency: "COP"),
+            PersonalBankAccount(name: "Efectivo", method: .efectivo, balance: 0, currency: "COP")
+        ]
     }
 
     static func makeDate(year: Int, month: Int, day: Int) -> Date {
@@ -348,6 +377,71 @@ final class AccountingStore {
     func deleteSale(id: UUID) {
         sales.removeAll { $0.id == id }
         saveToDisk()
+    }
+
+    // MARK: - Personal Expenses & Real Bank Account Operations
+
+    func addPersonalExpense(_ expense: PersonalExpense, deductFromBank: Bool = false) {
+        personalExpenses.insert(expense, at: 0)
+        if deductFromBank, let idx = bankAccounts.firstIndex(where: { $0.method == expense.method && $0.currency == expense.currency }) {
+            bankAccounts[idx].balance = max(0, AccountingMath.roundCurrency(bankAccounts[idx].balance - expense.amount, currency: CurrencyCode.from(expense.currency)))
+            bankAccounts[idx].updatedAt = Date()
+        }
+        saveToDisk()
+    }
+
+    func updatePersonalExpense(_ expense: PersonalExpense) {
+        if let idx = personalExpenses.firstIndex(where: { $0.id == expense.id }) {
+            personalExpenses[idx] = expense
+            saveToDisk()
+        }
+    }
+
+    func deletePersonalExpense(id: UUID) {
+        personalExpenses.removeAll { $0.id == id }
+        saveToDisk()
+    }
+
+    func addBankAccount(_ account: PersonalBankAccount) {
+        bankAccounts.append(account)
+        saveToDisk()
+    }
+
+    func updateBankAccount(_ account: PersonalBankAccount) {
+        if let idx = bankAccounts.firstIndex(where: { $0.id == account.id }) {
+            var copy = account
+            copy.updatedAt = Date()
+            bankAccounts[idx] = copy
+            saveToDisk()
+        }
+    }
+
+    func setBankBalance(method: PaymentMethod, balance: Double, currency: String) {
+        if let idx = bankAccounts.firstIndex(where: { $0.method == method }) {
+            bankAccounts[idx].balance = balance
+            bankAccounts[idx].currency = currency
+            bankAccounts[idx].updatedAt = Date()
+        } else {
+            bankAccounts.append(PersonalBankAccount(name: method.displayName, method: method, balance: balance, currency: currency))
+        }
+        saveToDisk()
+    }
+
+    func deleteBankAccount(id: UUID) {
+        bankAccounts.removeAll { $0.id == id }
+        saveToDisk()
+    }
+
+    func totalPersonalExpenses(in target: String, fx: ExchangeRateService) -> Double {
+        let code = CurrencyCode.from(target)
+        let sum = personalExpenses.reduce(0.0) { $0 + fx.convert($1.amount, from: $1.currency, to: target) }
+        return AccountingMath.roundCurrency(sum, currency: code)
+    }
+
+    func totalRealBankBalance(in target: String, fx: ExchangeRateService) -> Double {
+        let code = CurrencyCode.from(target)
+        let sum = bankAccounts.reduce(0.0) { $0 + fx.convert($1.balance, from: $1.currency, to: target) }
+        return AccountingMath.roundCurrency(sum, currency: code)
     }
 
     // MARK: - FX-Aware Multi-Currency Metrics
@@ -573,6 +667,20 @@ final class AccountingStore {
                 currency: sale.currency,
                 method: sale.method,
                 kind: .sale
+            ))
+        }
+
+        for expense in personalExpenses {
+            items.append(ActivityItem(
+                id: "exp-\(expense.id.uuidString)",
+                date: expense.date,
+                title: expense.title,
+                subtitle: "\(expense.category.label) • Gasto personal",
+                amount: expense.amount,
+                isOutflow: true,
+                currency: expense.currency,
+                method: expense.method,
+                kind: .personalExpense
             ))
         }
 

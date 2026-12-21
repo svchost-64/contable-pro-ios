@@ -22,6 +22,7 @@ struct WalletAIView: View {
     @State private var isThinking = false
     @State private var showAISettings = false
     @State private var receiptClientId: UUID? = nil
+    @State private var connectionTestStatus: String? = nil
 
     private var convertedAmount: Double {
         let raw = Double(convAmountText.replacingOccurrences(of: ",", with: ".")) ?? 0
@@ -326,7 +327,35 @@ struct WalletAIView: View {
                         get: { store.geminiApiKey },
                         set: { store.geminiApiKey = $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     ))
-                    Text("Si la dejas vacía, la IA funciona 100% local sin internet para consultas, hábitos y conversiones. Con tu API Key de Google AI Studio activa chat avanzado con tu wallet.")
+                    TextField("Modelo (vacío = auto-detectar el mejor)", text: Binding(
+                        get: { store.preferredGeminiModel },
+                        set: { store.preferredGeminiModel = $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    ))
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+
+                    Button("Auto-detectar modelo compatible") {
+                        connectionTestStatus = "Buscando modelos disponibles..."
+                        Task {
+                            let found = await WalletIntelligenceEngine.discoverAvailableModels(apiKey: store.geminiApiKey)
+                            if let first = found.first {
+                                store.preferredGeminiModel = first
+                                connectionTestStatus = "Conectado: \(first) (\(found.count) modelos disponibles)"
+                            } else {
+                                store.preferredGeminiModel = ""
+                                connectionTestStatus = "No se listaron modelos. Se probarán automáticamente al chatear."
+                            }
+                        }
+                    }
+                    .disabled(store.geminiApiKey.isEmpty)
+
+                    if let status = connectionTestStatus {
+                        Text(status)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(AppTheme.success)
+                    }
+
+                    Text("Deja el campo Modelo vacío para que la app detecte automáticamente el modelo activo en tu API key.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }

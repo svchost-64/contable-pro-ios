@@ -8,6 +8,8 @@ struct DashboardView: View {
     @State private var showQuickPaymentSheet = false
     @State private var showQuickCommissionSheet = false
     @State private var showQuickSaleSheet = false
+    @State private var showQuickExpenseSheet = false
+    @State private var showSmartCaptureSheet = false
     @State private var showAISheet = false
     @State private var showStatsSheet = false
 
@@ -85,6 +87,12 @@ struct DashboardView: View {
             }
             .sheet(isPresented: $showQuickSaleSheet) {
                 AddSaleSheet()
+            }
+            .sheet(isPresented: $showQuickExpenseSheet) {
+                PersonalExpenseEditorSheet(existing: nil)
+            }
+            .sheet(isPresented: $showSmartCaptureSheet) {
+                SmartCaptureSheet()
             }
         }
     }
@@ -220,31 +228,64 @@ struct DashboardView: View {
     }
 
     private var quickActionsRow: some View {
-        HStack(spacing: 10) {
-            quickActionButton(title: "Abono", icon: "plus.circle.fill", tint: AppTheme.success) {
-                showQuickPaymentSheet = true
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                quickActionButton(title: "Abono", icon: "plus.circle.fill", tint: AppTheme.success) {
+                    showQuickPaymentSheet = true
+                }
+                quickActionButton(title: "Comisión", icon: "percent", tint: AppTheme.accentPurple) {
+                    showQuickCommissionSheet = true
+                }
+                quickActionButton(title: "Venta", icon: "cart.badge.plus", tint: AppTheme.accent) {
+                    showQuickSaleSheet = true
+                }
+                quickActionButton(title: "Gasto", icon: "tshirt.fill", tint: AppTheme.danger) {
+                    showQuickExpenseSheet = true
+                }
             }
-            quickActionButton(title: "Comisión %", icon: "percent", tint: AppTheme.accentPurple) {
-                showQuickCommissionSheet = true
+
+            Button {
+                showSmartCaptureSheet = true
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "bell.badge.fill")
+                        .foregroundStyle(AppTheme.warning)
+                    Text("Pegar Notificación de Nequi / Binance / Banco")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(AppTheme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(AppTheme.warning.opacity(0.32), lineWidth: 1)
+                        )
+                )
             }
-            quickActionButton(title: "Venta", icon: "cart.badge.plus", tint: AppTheme.accent) {
-                showQuickSaleSheet = true
-            }
+            .buttonStyle(.plain)
         }
     }
 
     private func quickActionButton(title: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
+            VStack(spacing: 5) {
                 Image(systemName: icon)
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(tint)
                 Text(title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
+            .padding(.vertical, 10)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(AppTheme.surface)
@@ -292,12 +333,12 @@ struct DashboardView: View {
             }
             .buttonStyle(.plain)
 
-            Button { showAISheet = true } label: {
+            Button { selectedTab = .accounts } label: {
                 MetricMiniCard(
-                    title: "IA Wallet & FX",
-                    value: "\(store.clients.count) Clientes",
-                    subtitle: "Tasa: \(fx.manualUsdtCopOverride != nil ? "Manual" : "Binance/FX")",
-                    icon: "brain.head.profile",
+                    title: "Mis Bancos / Gastos",
+                    value: AppFormatters.money(store.totalRealBankBalance(in: cur, fx: fx), currency: cur),
+                    subtitle: "Gastos: \(AppFormatters.compactAmount(store.totalPersonalExpenses(in: cur, fx: fx), currency: cur)) \(cur)",
+                    icon: "building.columns.fill",
                     tint: AppTheme.success
                 )
             }
